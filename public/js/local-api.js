@@ -31,8 +31,13 @@
   }
   async function putFile(file) {
     const id = 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-    await idbDo('readwrite', (s) => s.put(file, id));
     mediaUrls.set(id, URL.createObjectURL(file));
+    try {
+      await idbDo('readwrite', (s) => s.put(file, id));
+    } catch (e) {
+      // Trình duyệt không cho lưu file lâu dài: vẫn hiển thị trong phiên này
+      console.warn('Không lưu được file vào IndexedDB', e);
+    }
     return 'idb:' + id;
   }
   const delFile = (ref) => ref.startsWith('idb:') && idbDo('readwrite', (s) => s.delete(ref.slice(4))).catch(() => {});
@@ -108,6 +113,7 @@
       isMe: me ? me.username === u.username : false,
     };
   }
+  const hasMedia = (p) => p.type === 'text' || !String(p.media).startsWith('idb:') || mediaUrls.has(p.media.slice(4));
   function postView(p, me) {
     const a = db.users[p.author] || { username: p.author, name: p.author, avatar: '' };
     return {
@@ -201,7 +207,7 @@
       return publicUser(u, u);
     }
     if (method === 'GET' && path === '/feed') {
-      let list = db.posts.filter((p) => canSee(p, me)).sort((a, b) => b.createdAt - a.createdAt);
+      let list = db.posts.filter((p) => canSee(p, me) && hasMedia(p)).sort((a, b) => b.createdAt - a.createdAt);
       if (q.get('tab') === 'following') {
         if (!me) return { posts: [], needLogin: true };
         list = list.filter((p) => me.following.includes(p.author));
