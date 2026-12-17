@@ -10,7 +10,10 @@ Mạng xã hội chia sẻ **video và hình ảnh dạng dọc**, giao diện c
 
 ## Chức năng
 - Đăng ký / đăng nhập tài khoản.
-- Đăng video hoặc hình ảnh (kèm mô tả, tên âm thanh), xem trước, thanh tiến độ tải lên.
+- Đăng bài kiểu TikTok: nút **＋ Đăng video** trên Hồ sơ hoặc nút **+** giữa thanh dưới →
+  *Quay video* / *Chụp ảnh* (mở camera) / *Tải lên từ thư viện* → soạn bài: mô tả, `#hashtag`, `@nhắc tên`,
+  chọn ảnh bìa từ khung hình video, âm thanh, ai được xem (Mọi người / Bạn bè / Chỉ mình tôi), bật/tắt bình luận.
+- Xóa bài của mình (nút ••• trên bài), tạo tài khoản mới / chuyển tài khoản (nút ☰ trên Hồ sơ).
 - Feed cuộn dọc toàn màn hình, video tự phát, chạm để dừng, **chạm 2 lần để thả tim**.
 - Bình luận, lưu, chia sẻ liên kết (`/#/p/<id>`), follow.
 - Bạn bè (bạn bè, follow bạn, đang follow, gợi ý), Hộp thư (thông báo thích, bình luận, follow...).

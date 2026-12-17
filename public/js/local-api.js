@@ -112,6 +112,7 @@
     const a = db.users[p.author] || { username: p.author, name: p.author, avatar: '' };
     return {
       id: p.id, type: p.type, media: url(p.media), caption: p.caption, music: p.music, createdAt: p.createdAt,
+      cover: url(p.cover), visibility: p.visibility || 'public', allowComments: p.allowComments !== false,
       author: { username: a.username, name: a.name, avatar: url(a.avatar), followed: me ? me.following.includes(a.username) : false },
       likes: p.base.likes + p.likedBy.length,
       comments: p.base.comments + db.comments.filter((c) => c.postId === p.id).length,
@@ -121,6 +122,17 @@
       saved: me ? p.savedBy.includes(me.username) : false,
       isMine: me ? me.username === p.author : false,
     };
+  }
+  function canSee(p, me) {
+    const v = p.visibility || 'public';
+    if (v === 'public') return true;
+    if (!me) return false;
+    if (me.username === p.author) return true;
+    if (v === 'friends') {
+      const a = db.users[p.author];
+      return !!a && a.following.includes(me.username) && me.following.includes(p.author);
+    }
+    return false;
   }
   function notify(to, from, type, postId, text = '') {
     if (!to || to === from) return;
@@ -188,7 +200,7 @@
       return publicUser(u, u);
     }
     if (method === 'GET' && path === '/feed') {
-      let list = [...db.posts].sort((a, b) => b.createdAt - a.createdAt);
+      let list = db.posts.filter((p) => canSee(p, me)).sort((a, b) => b.createdAt - a.createdAt);
       if (q.get('tab') === 'following') {
         if (!me) return { posts: [], needLogin: true };
         list = list.filter((p) => me.following.includes(p.author));
@@ -200,9 +212,14 @@
       const f = field(src, 'media');
       if (!f || !f.size) fail(400, 'Vui lòng chọn hình ảnh hoặc video');
       if (!/^(image|video)\//.test(f.type)) fail(400, 'Chỉ hỗ trợ hình ảnh hoặc video');
+      const cv = field(src, 'cover');
+      const vis = String(field(src, 'visibility') || 'public');
       const p = {
         id: nextId(), author: u.username, type: f.type.startsWith('video/') ? 'video' : 'image',
         media: await putFile(f),
+        cover: cv && cv.size && cv.type.startsWith('image/') ? await putFile(cv) : '',
+        visibility: ['public', 'friends', 'private'].includes(vis) ? vis : 'public',
+        allowComments: field(src, 'allowComments') !== '0',
         caption: String(field(src, 'caption') || '').trim().slice(0, 300),
         music: String(field(src, 'music') || '').trim().slice(0, 80) || `Âm thanh gốc - @${u.username}`,
         createdAt: now(), base: { likes: 0, comments: 0, saves: 0, shares: 0 }, likedBy: [], savedBy: [], shares: 0,
@@ -213,11 +230,13 @@
     }
     if (R(/^\/posts\/(\d+)$/)) {
       const p = findPost(m[1]);
+      if (!canSee(p, me)) fail(404, 'Không tìm thấy bài đăng');
       if (method === 'DELETE') {
         if (auth().username !== p.author) fail(403, 'Không có quyền');
         db.posts = db.posts.filter((x) => x !== p);
         db.comments = db.comments.filter((c) => c.postId !== p.id);
         delFile(p.media);
+        if (p.cover) delFile(p.cover);
         save();
         return { ok: true };
       }
@@ -226,6 +245,7 @@
     if (method === 'POST' && R(/^\/posts\/(\d+)\/(like|save)$/)) {
       const u = auth();
       const p = findPost(m[1]);
+      if (!canSee(p, u)) fail(404, 'Không tìm thấy bài đăng');
       const arr = m[2] === 'like' ? p.likedBy : p.savedBy;
       const i = arr.indexOf(u.username);
       if (i >= 0) arr.splice(i, 1);
@@ -248,6 +268,8 @@
       };
       if (method === 'POST') {
         const u = auth();
+        if (!canSee(p, u)) fail(404, 'Không tìm thấy bài đăng');
+        if (p.allowComments === false && p.author !== u.username) fail(403, 'Tác giả đã tắt bình luận');
         const text = String(field(src, 'text') || '').trim().slice(0, 500);
         if (!text) fail(400, 'Bình luận trống');
         const c = { id: nextId(), postId: p.id, author: u.username, text, createdAt: now() };
@@ -276,7 +298,7 @@
       const mine = me && me.username === u.username;
       return {
         user: publicUser(u, me),
-        posts: db.posts.filter((p) => p.author === u.username).sort((a, b) => b.createdAt - a.createdAt).map((p) => postView(p, me)),
+        posts: db.posts.filter((p) => p.author === u.username && canSee(p, me)).sort((a, b) => b.createdAt - a.createdAt).map((p) => postView(p, me)),
         saved: mine ? db.posts.filter((p) => p.savedBy.includes(u.username)).map((p) => postView(p, me)) : [],
         liked: mine ? db.posts.filter((p) => p.likedBy.includes(u.username)).map((p) => postView(p, me)) : [],
       };
@@ -286,7 +308,7 @@
       if (!k) return { users: [], posts: [] };
       return {
         users: Object.values(db.users).filter((u) => u.username.includes(k) || u.name.toLowerCase().includes(k)).map((u) => publicUser(u, me)),
-        posts: db.posts.filter((p) => (p.caption + ' ' + p.music + ' ' + p.author).toLowerCase().includes(k))
+        posts: db.posts.filter((p) => canSee(p, me) && (p.caption + ' ' + p.music + ' ' + p.author).toLowerCase().includes(k))
           .sort((a, b) => b.createdAt - a.createdAt).map((p) => postView(p, me)),
       };
     }
@@ -308,7 +330,7 @@
           return {
             ...n,
             from: { username: n.from, name: f ? f.name : n.from, avatar: f ? url(f.avatar) : '' },
-            post: p ? { id: p.id, type: p.type, media: url(p.media) } : null,
+            post: p ? { id: p.id, type: p.type, media: url(p.media), cover: url(p.cover) } : null,
           };
         });
       return { notifications: list, unread: list.filter((n) => !n.read).length };

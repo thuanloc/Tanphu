@@ -119,6 +119,9 @@ function postView(p, me) {
     media: p.media,
     caption: p.caption,
     music: p.music,
+    cover: p.cover || '',
+    visibility: p.visibility || 'public',
+    allowComments: p.allowComments !== false,
     createdAt: p.createdAt,
     author: a
       ? { username: a.username, name: a.name, avatar: a.avatar, followed: me ? me.following.includes(a.username) : false }
@@ -140,6 +143,19 @@ function notify(to, from, type, postId, text = '') {
 }
 
 const findPost = (id) => db.posts.find((p) => p.id === Number(id));
+
+// Ai được xem bài: public = mọi người, friends = bạn bè (follow nhau), private = chỉ mình tôi
+function canSee(p, me) {
+  const v = p.visibility || 'public';
+  if (v === 'public') return true;
+  if (!me) return false;
+  if (me.username === p.author) return true;
+  if (v === 'friends') {
+    const a = db.users[p.author];
+    return !!a && a.following.includes(me.username) && me.following.includes(p.author);
+  }
+  return false;
+}
 
 /* ------------------------------------------------------------------ */
 /* Ứng dụng                                                            */
@@ -224,7 +240,7 @@ app.post('/api/me', requireAuth, upload.single('avatar'), (req, res) => {
 /* --- Bài đăng --- */
 app.get('/api/feed', (req, res) => {
   const tab = req.query.tab === 'following' ? 'following' : 'foryou';
-  let list = [...db.posts].sort((a, b) => b.createdAt - a.createdAt);
+  let list = db.posts.filter((p) => canSee(p, req.me)).sort((a, b) => b.createdAt - a.createdAt);
   if (tab === 'following') {
     if (!req.me) return res.json({ posts: [], needLogin: true });
     list = list.filter((p) => req.me.following.includes(p.author));
@@ -234,17 +250,24 @@ app.get('/api/feed', (req, res) => {
 
 app.get('/api/posts/:id', (req, res) => {
   const p = findPost(req.params.id);
-  if (!p) return res.status(404).json({ error: 'Không tìm thấy bài đăng' });
+  if (!p || !canSee(p, req.me)) return res.status(404).json({ error: 'Không tìm thấy bài đăng' });
   res.json(postView(p, req.me));
 });
 
-app.post('/api/posts', requireAuth, upload.single('media'), (req, res) => {
-  if (!req.file) return res.status(400).json({ error: 'Vui lòng chọn hình ảnh hoặc video' });
+const postUpload = upload.fields([{ name: 'media', maxCount: 1 }, { name: 'cover', maxCount: 1 }]);
+app.post('/api/posts', requireAuth, postUpload, (req, res) => {
+  const file = req.files && req.files.media && req.files.media[0];
+  const cover = req.files && req.files.cover && req.files.cover[0];
+  if (!file) return res.status(400).json({ error: 'Vui lòng chọn hình ảnh hoặc video' });
+  const vis = ['public', 'friends', 'private'].includes(req.body.visibility) ? req.body.visibility : 'public';
   const p = {
     id: nextId(),
     author: req.me.username,
-    type: req.file.mimetype.startsWith('video/') ? 'video' : 'image',
-    media: '/uploads/' + req.file.filename,
+    type: file.mimetype.startsWith('video/') ? 'video' : 'image',
+    media: '/uploads/' + file.filename,
+    cover: cover && cover.mimetype.startsWith('image/') ? '/uploads/' + cover.filename : '',
+    visibility: vis,
+    allowComments: req.body.allowComments !== '0',
     caption: String(req.body.caption || '').trim().slice(0, 300),
     music: String(req.body.music || '').trim().slice(0, 80) || `Âm thanh gốc - @${req.me.username}`,
     createdAt: Date.now(),
@@ -262,7 +285,9 @@ app.delete('/api/posts/:id', requireAuth, (req, res) => {
   if (p.author !== req.me.username) return res.status(403).json({ error: 'Không có quyền' });
   db.posts = db.posts.filter((x) => x !== p);
   db.comments = db.comments.filter((c) => c.postId !== p.id);
-  if (p.media.startsWith('/uploads/')) fs.unlink(path.join(UPLOAD_DIR, path.basename(p.media)), () => {});
+  [p.media, p.cover].forEach((m) => {
+    if (m && m.startsWith('/uploads/')) fs.unlink(path.join(UPLOAD_DIR, path.basename(m)), () => {});
+  });
   saveDb();
   res.json({ ok: true });
 });
@@ -270,7 +295,7 @@ app.delete('/api/posts/:id', requireAuth, (req, res) => {
 function toggle(field, notifyType) {
   return (req, res) => {
     const p = findPost(req.params.id);
-    if (!p) return res.status(404).json({ error: 'Không tìm thấy bài đăng' });
+    if (!p || !canSee(p, req.me)) return res.status(404).json({ error: 'Không tìm thấy bài đăng' });
     const arr = p[field];
     const i = arr.indexOf(req.me.username);
     if (i >= 0) arr.splice(i, 1);
@@ -309,6 +334,9 @@ app.get('/api/posts/:id/comments', (req, res) => {
 app.post('/api/posts/:id/comments', requireAuth, (req, res) => {
   const p = findPost(req.params.id);
   if (!p) return res.status(404).json({ error: 'Không tìm thấy bài đăng' });
+  if (!canSee(p, req.me)) return res.status(404).json({ error: 'Không tìm thấy bài đăng' });
+  if (p.allowComments === false && p.author !== req.me.username)
+    return res.status(403).json({ error: 'Tác giả đã tắt bình luận' });
   const text = String(req.body.text || '').trim().slice(0, 500);
   if (!text) return res.status(400).json({ error: 'Bình luận trống' });
   const c = { id: nextId(), postId: p.id, author: req.me.username, text, createdAt: Date.now() };
@@ -328,16 +356,16 @@ app.get('/api/users/:username', (req, res) => {
   const u = db.users[req.params.username];
   if (!u) return res.status(404).json({ error: 'Không tìm thấy người dùng' });
   const posts = db.posts
-    .filter((p) => p.author === u.username)
+    .filter((p) => p.author === u.username && canSee(p, req.me))
     .sort((a, b) => b.createdAt - a.createdAt)
     .map((p) => postView(p, req.me));
   const saved =
     req.me && req.me.username === u.username
-      ? db.posts.filter((p) => p.savedBy.includes(u.username)).map((p) => postView(p, req.me))
+      ? db.posts.filter((p) => p.savedBy.includes(u.username) && canSee(p, req.me)).map((p) => postView(p, req.me))
       : [];
   const liked =
     req.me && req.me.username === u.username
-      ? db.posts.filter((p) => p.likedBy.includes(u.username)).map((p) => postView(p, req.me))
+      ? db.posts.filter((p) => p.likedBy.includes(u.username) && canSee(p, req.me)).map((p) => postView(p, req.me))
       : [];
   res.json({ user: publicUser(u, req.me), posts, saved, liked });
 });
@@ -365,7 +393,7 @@ app.get('/api/search', (req, res) => {
     .slice(0, 20)
     .map((u) => publicUser(u, req.me));
   const posts = db.posts
-    .filter((p) => (p.caption + ' ' + p.music + ' ' + p.author).toLowerCase().includes(q))
+    .filter((p) => canSee(p, req.me) && (p.caption + ' ' + p.music + ' ' + p.author).toLowerCase().includes(q))
     .sort((a, b) => b.createdAt - a.createdAt)
     .slice(0, 30)
     .map((p) => postView(p, req.me));
@@ -384,7 +412,7 @@ app.get('/api/inbox', requireAuth, (req, res) => {
       return {
         ...n,
         from: { username: n.from, name: u ? u.name : n.from, avatar: u ? u.avatar : '' },
-        post: p ? { id: p.id, type: p.type, media: p.media } : null,
+        post: p ? { id: p.id, type: p.type, media: p.media, cover: p.cover || '' } : null,
       };
     });
   res.json({ notifications: list, unread: list.filter((n) => !n.read).length });
