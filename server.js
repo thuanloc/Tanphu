@@ -75,7 +75,7 @@ function seed() {
     media: '/assets/sample.jpg',
     caption: 'Góc nhìn của tôi',
     music: 'Góc nhìn của tôi - @aihand',
-    createdAt: Date.now(),
+    createdAt: Date.now() - 1000,
     // Số liệu nền để hiển thị giống thiết kế mẫu
     base: { likes: 4500, comments: 15, saves: 320, shares: 27 },
     likedBy: [], savedBy: [], shares: 0, views: 0,
@@ -83,6 +83,18 @@ function seed() {
 }
 
 loadDb();
+// Thêm video mẫu cho dữ liệu cũ (một lần)
+if (!db.seedVideo) {
+  db.seedVideo = true;
+  if (db.users.aihand)
+    db.posts.push({
+      id: nextId(), author: 'aihand', type: 'video', media: '/assets/sample.mp4', cover: '/assets/sample.jpg',
+      caption: 'Hồng Lĩnh mùa hoa loa kèn #honglinh', music: 'Góc nhìn của tôi - @aihand', createdAt: Date.now(),
+      visibility: 'public', allowComments: true,
+      base: { likes: 1200, comments: 8, saves: 96, shares: 12 }, likedBy: [], savedBy: [], shares: 0, views: 0,
+    });
+  saveDbNow();
+}
 
 /* ------------------------------------------------------------------ */
 /* Tiện ích                                                            */

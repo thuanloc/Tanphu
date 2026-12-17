@@ -125,13 +125,14 @@
       p.type === 'text'
         ? `<div class="media textcard bg-${p.bg}" data-size="${textSize(p.text)}"><div class="tc-text">${linkify(p.text)}</div></div>`
         : p.type === 'video'
-        ? `<video class="media" src="${esc(p.media)}" playsinline loop muted preload="metadata"></video>`
+        ? `<video class="media" src="${esc(p.media)}" ${p.cover ? `poster="${esc(p.cover)}"` : ''} playsinline webkit-playsinline loop muted preload="auto"></video>
+           <div class="video-msg" hidden></div>`
         : `<img class="media" src="${esc(p.media)}" alt="${esc(p.caption)}">`;
     return `
     <div class="slide" data-id="${p.id}" data-type="${p.type}">
       ${media}
       <div class="shade"></div>
-      <div class="paused-ico"><svg width="34" height="34" viewBox="0 0 24 24" fill="#fff"><path d="M7 4l13 8-13 8z"/></svg></div>
+      <div class="paused-ico"><svg width="34" height="34" viewBox="0 0 24 24" fill="#fff"><path d="M7 4l13 8-13 8z"/></svg><span>Chạm để phát</span></div>
       ${p.type === 'video' ? `<button class="mute-btn" type="button"></button>` : ''}
       <div class="side">
         <div class="avatar-wrap">
@@ -205,6 +206,14 @@
       { root: container, threshold: [0.6] }
     );
     $$('.slide', container).forEach((s) => io.observe(s));
+    $$('video.media', container).forEach((v) =>
+      v.addEventListener('error', () => {
+        const msg = $('.video-msg', v.closest('.slide'));
+        if (!msg) return;
+        msg.hidden = false;
+        msg.innerHTML = 'Không phát được video này trên thiết bị của bạn.<br><small>Có thể định dạng chưa được hỗ trợ (ví dụ video HEVC/.mov trên Android). Hãy thử đăng lại dạng MP4.</small>';
+      })
+    );
 
     function videoOf(s) { return s && $('video', s); }
     function syncMuteBtn(s) {
@@ -222,7 +231,7 @@
           state.muted = true;
           v.muted = true;
           syncMuteBtn(s);
-          v.play().catch(() => s.classList.add('paused'));
+          v.play().then(() => s.classList.remove('paused')).catch(() => s.classList.add('paused'));
         });
       }
     }
@@ -1639,7 +1648,7 @@
       if (r.ok && ct.includes('json') && Array.isArray((await r.json()).posts)) return;
     } catch {}
     state.local = true;
-    await window.HLLocalApi.init(new URL('assets/sample.jpg', document.baseURI).href);
+    await window.HLLocalApi.init();
   }
 
   async function init() {

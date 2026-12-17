@@ -1,5 +1,5 @@
 /* Service worker: cho phép cài Hồng Lĩnh như ứng dụng và mở nhanh khi mạng yếu */
-const CACHE = 'honglinh-v2';
+const CACHE = 'honglinh-v3';
 const SHELL = [
   './',
   'index.html',
@@ -8,6 +8,7 @@ const SHELL = [
   'js/local-api.js',
   'js/app.js',
   'assets/sample.jpg',
+  'assets/sample.mp4',
   'assets/icon-192.png',
   'assets/icon-512.png',
   'manifest.webmanifest',

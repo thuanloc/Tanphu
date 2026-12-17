@@ -33,7 +33,8 @@
     const id = 'm' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
     mediaUrls.set(id, URL.createObjectURL(file));
     try {
-      await idbDo('readwrite', (s) => s.put(file, id));
+      const buf = await file.arrayBuffer();
+      await idbDo('readwrite', (s) => s.put({ buf, type: file.type }, id));
     } catch (e) {
       // Trình duyệt không cho lưu file lâu dài: vẫn hiển thị trong phiên này
       console.warn('Không lưu được file vào IndexedDB', e);
@@ -71,18 +72,34 @@
     return db.users[username];
   }
 
-  async function init(sampleUrl) {
+  const SAMPLE_IMG = 'assets/sample.jpg';
+  const SAMPLE_VID = 'assets/sample.mp4';
+  async function init() {
     try { db = JSON.parse(localStorage.getItem(KEY)); } catch { db = null; }
     if (!db) {
       db = { seq: 1, users: {}, sessions: {}, posts: [], comments: [], notifications: [] };
-      await createUser('aihand', 'Ái Hân', '123456', { avatar: sampleUrl, bio: 'Yêu quê hương Hồng Lĩnh 🌄' });
+      await createUser('aihand', 'Ái Hân', '123456', { avatar: SAMPLE_IMG, bio: 'Yêu quê hương Hồng Lĩnh 🌄' });
       db.posts.push({
-        id: nextId(), author: 'aihand', type: 'image', media: sampleUrl,
-        caption: 'Góc nhìn của tôi', music: 'Góc nhìn của tôi - @aihand', createdAt: now(),
+        id: nextId(), author: 'aihand', type: 'image', media: SAMPLE_IMG,
+        caption: 'Góc nhìn của tôi', music: 'Góc nhìn của tôi - @aihand', createdAt: now() - 1000,
         base: { likes: 4500, comments: 15, saves: 320, shares: 27 }, likedBy: [], savedBy: [], shares: 0,
       });
-      save();
     }
+    // Đường dẫn ảnh mẫu lưu theo kiểu tương đối (bản cũ lưu đường dẫn đầy đủ)
+    const rel = (v) => (typeof v === 'string' && /\/assets\/sample\.jpg$/.test(v) && !v.startsWith('idb:') ? SAMPLE_IMG : v);
+    Object.values(db.users).forEach((u) => (u.avatar = rel(u.avatar)));
+    db.posts.forEach((p) => { p.media = rel(p.media); p.cover = rel(p.cover); });
+    // Thêm video mẫu (một lần)
+    if (!db.seedVideo) {
+      db.seedVideo = true;
+      db.posts.push({
+        id: nextId(), author: 'aihand', type: 'video', media: SAMPLE_VID, cover: SAMPLE_IMG,
+        caption: 'Hồng Lĩnh mùa hoa loa kèn #honglinh', music: 'Góc nhìn của tôi - @aihand', createdAt: now(),
+        visibility: 'public', allowComments: true,
+        base: { likes: 1200, comments: 8, saves: 96, shares: 12 }, likedBy: [], savedBy: [], shares: 0,
+      });
+    }
+    save();
     // Nạp file đã lưu
     try {
       const d = await idb();
@@ -92,7 +109,9 @@
         cur.onsuccess = () => {
           const c = cur.result;
           if (!c) return res();
-          mediaUrls.set(c.key, URL.createObjectURL(c.value));
+          const v = c.value;
+          const blob = v instanceof Blob ? v : new Blob([v.buf], { type: v.type || 'application/octet-stream' });
+          mediaUrls.set(c.key, URL.createObjectURL(blob));
           c.continue();
         };
         cur.onerror = () => res();

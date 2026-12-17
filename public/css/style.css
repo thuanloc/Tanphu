@@ -549,3 +549,10 @@ textarea.input { resize: vertical; min-height: 84px; }
 .side .more-btn { width: clamp(26px, 6cqh, 40px); height: clamp(26px, 6cqh, 40px); font-size: clamp(9px, 2cqh, 13px); }
 .info { bottom: clamp(24px, 6cqh, 34px); }
 .progress { bottom: clamp(4px, 1.5cqh, 14px); }
+.paused-ico { flex-direction: column; gap: 4px; width: auto; height: auto; padding: 16px 20px; border-radius: 18px; }
+.paused-ico span { font-size: 13px; font-weight: 600; }
+.video-msg {
+  position: absolute; z-index: 3; left: 20px; right: 90px; top: 40%; padding: 14px 16px; border-radius: 12px;
+  background: rgba(0, 0, 0, 0.7); text-align: center; font-size: 15px; line-height: 1.4;
+}
+.video-msg small { color: var(--muted); font-size: 13px; }
