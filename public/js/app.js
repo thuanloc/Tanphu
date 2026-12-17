@@ -1,0 +1,1000 @@
+/* Hồng Lĩnh – ứng dụng phía trình duyệt */
+(function () {
+  'use strict';
+  const I = window.HLIcons;
+  const $ = (s, r = document) => r.querySelector(s);
+  const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
+
+  const state = {
+    token: localStorage.getItem('hl_token') || '',
+    me: null,
+    tab: 'foryou',
+    view: 'home',
+    muted: true,
+  };
+
+  /* ------------------------------------------------------------ */
+  /* Tiện ích                                                     */
+  /* ------------------------------------------------------------ */
+  async function api(path, { method = 'GET', body, form } = {}) {
+    const headers = {};
+    if (state.token) headers.Authorization = 'Bearer ' + state.token;
+    let payload;
+    if (form) payload = form;
+    else if (body !== undefined) {
+      headers['Content-Type'] = 'application/json';
+      payload = JSON.stringify(body);
+    }
+    const res = await fetch(path, { method, headers, body: payload });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      if (res.status === 401 && state.token && !/login|register/.test(path)) setSession('', null);
+      throw new Error(data.error || 'Có lỗi xảy ra');
+    }
+    return data;
+  }
+
+  const esc = (s) =>
+    String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  function fmt(n) {
+    n = Number(n) || 0;
+    const short = (v, s) => (Math.round(v * 10) / 10).toString().replace('.', ',') + s;
+    if (n >= 1e9) return short(n / 1e9, 'B');
+    if (n >= 1e6) return short(n / 1e6, 'M');
+    if (n >= 1e3) return short(n / 1e3, 'K');
+    return String(n);
+  }
+
+  function timeAgo(ts) {
+    const s = Math.floor((Date.now() - ts) / 1000);
+    if (s < 60) return 'vừa xong';
+    if (s < 3600) return Math.floor(s / 60) + ' phút trước';
+    if (s < 86400) return Math.floor(s / 3600) + ' giờ trước';
+    if (s < 86400 * 7) return Math.floor(s / 86400) + ' ngày trước';
+    return new Date(ts).toLocaleDateString('vi-VN');
+  }
+
+  function avatarHtml(u, cls = 'avatar') {
+    if (u && u.avatar) return `<img class="${cls}" src="${esc(u.avatar)}" alt="" loading="lazy">`;
+    const ch = ((u && (u.name || u.username)) || '?').trim().charAt(0).toUpperCase();
+    return `<div class="${cls} avatar-fallback">${esc(ch)}</div>`;
+  }
+
+  let toastTimer;
+  function toast(msg) {
+    const t = $('#toast');
+    t.textContent = msg;
+    t.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => (t.hidden = true), 1800);
+  }
+
+  function setSession(token, me) {
+    state.token = token;
+    state.me = me;
+    if (token) localStorage.setItem('hl_token', token);
+    else localStorage.removeItem('hl_token');
+    checkUnread();
+  }
+
+  function requireLogin() {
+    if (state.me) return true;
+    openAuth();
+    return false;
+  }
+
+  /* ------------------------------------------------------------ */
+  /* Trình phát dạng cuộn dọc                                     */
+  /* ------------------------------------------------------------ */
+  const players = new Set();
+
+  function slideHtml(p) {
+    const media =
+      p.type === 'video'
+        ? `<video class="media" src="${esc(p.media)}" playsinline loop muted preload="metadata"></video>`
+        : `<img class="media" src="${esc(p.media)}" alt="${esc(p.caption)}">`;
+    return `
+    <div class="slide" data-id="${p.id}" data-type="${p.type}">
+      ${media}
+      <div class="shade"></div>
+      <div class="paused-ico"><svg width="34" height="34" viewBox="0 0 24 24" fill="#fff"><path d="M7 4l13 8-13 8z"/></svg></div>
+      ${p.type === 'video' ? `<button class="mute-btn" type="button"></button>` : ''}
+      <div class="side">
+        <div class="avatar-wrap">
+          <button class="go-user" type="button" aria-label="Hồ sơ">${avatarHtml(p.author)}</button>
+          ${p.isMine ? '' : `<button class="follow-plus" type="button" aria-label="Follow"></button>`}
+        </div>
+        <button class="act" data-act="like" type="button">${I.icon('heart')}<span class="count"></span></button>
+        <button class="act" data-act="comment" type="button">${I.icon('bubble')}<span class="count"></span></button>
+        <button class="act" data-act="save" type="button">${I.icon('bookmark')}<span class="count"></span></button>
+        <button class="act" data-act="share" type="button">${I.icon('share')}<span class="count"></span></button>
+        <button class="disc-btn" type="button" aria-label="Âm thanh">${I.disc()}<span class="note">♫</span></button>
+      </div>
+      <div class="info">
+        <a class="user go-user" href="#/u/${esc(p.author.username)}">@${esc(p.author.username)}</a>
+        <div class="caption">${esc(p.caption)}<span class="music-note">♫</span></div>
+      </div>
+      <div class="progress"><div class="track"><div class="fill"></div><div class="knob"></div></div></div>
+    </div>`;
+  }
+
+  function applyPost(slide, p) {
+    const set = (act, n, on) => {
+      const b = $(`.act[data-act="${act}"]`, slide);
+      $('.count', b).textContent = fmt(n);
+      if (on !== undefined) b.classList.toggle('on', !!on);
+    };
+    set('like', p.likes, p.liked);
+    set('comment', p.comments);
+    set('save', p.saves, p.saved);
+    set('share', p.shares);
+    const f = $('.follow-plus', slide);
+    if (f) {
+      f.classList.toggle('done', !!p.author.followed);
+      f.textContent = p.author.followed ? '✓' : '+';
+    }
+  }
+
+  // Đồng bộ một bài đăng trên mọi trình phát đang mở
+  const postCache = new Map();
+  function updatePost(p) {
+    postCache.set(p.id, p);
+    $$(`.slide[data-id="${p.id}"]`).forEach((s) => applyPost(s, p));
+  }
+  function updateAuthorFollow(username, followed) {
+    postCache.forEach((p) => {
+      if (p.author.username === username) {
+        p.author.followed = followed;
+        updatePost(p);
+      }
+    });
+  }
+
+  function createPlayer(container, posts, { startIndex = 0, emptyHtml = '' } = {}) {
+    container.innerHTML = posts.length ? posts.map(slideHtml).join('') : emptyHtml;
+    posts.forEach((p) => {
+      postCache.set(p.id, p);
+      applyPost($(`.slide[data-id="${p.id}"]`, container), p);
+    });
+    const ctl = { container, enabled: false, active: null, start: performance.now() };
+    const abort = new AbortController();
+
+    const io = new IntersectionObserver(
+      (entries) => {
+        entries.forEach((e) => {
+          if (e.isIntersecting && e.intersectionRatio >= 0.6) setActive(e.target);
+        });
+      },
+      { root: container, threshold: [0.6] }
+    );
+    $$('.slide', container).forEach((s) => io.observe(s));
+
+    function videoOf(s) { return s && $('video', s); }
+    function syncMuteBtn(s) {
+      const b = s && $('.mute-btn', s);
+      if (b) b.textContent = state.muted ? '🔇 Bật tiếng' : '🔊';
+    }
+    function play(s) {
+      const v = videoOf(s);
+      s.classList.remove('paused');
+      if (v) {
+        v.muted = state.muted;
+        syncMuteBtn(s);
+        v.play().catch(() => {
+          // Trình duyệt chặn phát có tiếng → phát không tiếng
+          state.muted = true;
+          v.muted = true;
+          syncMuteBtn(s);
+          v.play().catch(() => s.classList.add('paused'));
+        });
+      }
+    }
+    function stop(s) {
+      const v = videoOf(s);
+      if (v) v.pause();
+    }
+    function setActive(s) {
+      if (ctl.active === s) return;
+      if (ctl.active) stop(ctl.active);
+      ctl.active = s;
+      ctl.start = performance.now();
+      if (ctl.enabled) play(s);
+    }
+    ctl.setEnabled = (on) => {
+      ctl.enabled = on;
+      if (!ctl.active) return;
+      if (on) play(ctl.active);
+      else stop(ctl.active);
+    };
+    ctl.destroy = () => {
+      io.disconnect();
+      abort.abort();
+      $$('video', container).forEach((v) => v.pause());
+      players.delete(ctl);
+    };
+    ctl.tick = (now) => {
+      const s = ctl.active;
+      if (!s || !ctl.enabled) return;
+      let ratio;
+      const v = videoOf(s);
+      if (v) ratio = v.duration ? v.currentTime / v.duration : 0;
+      else if (s.classList.contains('paused')) return;
+      else ratio = ((now - ctl.start) % 10000) / 10000;
+      $('.fill', s).style.width = ratio * 100 + '%';
+      $('.knob', s).style.left = ratio * 100 + '%';
+    };
+
+    // Sự kiện
+    let tapTimer = null;
+    container.addEventListener('click', (e) => {
+      const slide = e.target.closest('.slide');
+      if (!slide) return;
+      const id = Number(slide.dataset.id);
+      const p = postCache.get(id);
+      const t = e.target;
+
+      if (t.closest('.go-user')) {
+        e.preventDefault();
+        openUser(p.author.username);
+        return;
+      }
+      if (t.closest('.follow-plus')) return doFollow(p.author.username);
+      if (t.closest('.mute-btn')) {
+        state.muted = !state.muted;
+        $$('video').forEach((v) => (v.muted = state.muted));
+        $$('.mute-btn').forEach((b) => (b.textContent = state.muted ? '🔇 Bật tiếng' : '🔊'));
+        return;
+      }
+      if (t.closest('.disc-btn')) return toast('♫ ' + p.music);
+      const act = t.closest('.act');
+      if (act) return doAction(act.dataset.act, p, slide);
+      const prog = t.closest('.progress');
+      if (prog) {
+        const v = videoOf(slide);
+        if (v && v.duration) {
+          const r = prog.getBoundingClientRect();
+          v.currentTime = ((e.clientX - r.left) / r.width) * v.duration;
+        }
+        return;
+      }
+      if (t.closest('.side, .info, .topbar')) return;
+
+      // Chạm 1 lần: tạm dừng/phát · Chạm 2 lần: thả tim
+      if (tapTimer) {
+        clearTimeout(tapTimer);
+        tapTimer = null;
+        burst(slide, e);
+        if (!p.liked) doAction('like', p, slide);
+        return;
+      }
+      tapTimer = setTimeout(() => {
+        tapTimer = null;
+        const v = videoOf(slide);
+        if (v) {
+          if (v.paused) { slide.classList.remove('paused'); v.play().catch(() => {}); }
+          else { v.pause(); slide.classList.add('paused'); }
+        } else {
+          slide.classList.toggle('paused');
+          ctl.start = performance.now();
+        }
+      }, 260);
+    }, { signal: abort.signal });
+
+    players.add(ctl);
+    const first = $$('.slide', container)[startIndex];
+    if (first) {
+      requestAnimationFrame(() => {
+        container.scrollTop = first.offsetTop;
+        setActive(first);
+        refreshPlayback();
+      });
+    }
+    return ctl;
+  }
+
+  function burst(slide, e) {
+    const r = slide.getBoundingClientRect();
+    const el = document.createElement('div');
+    el.className = 'burst';
+    el.style.left = e.clientX - r.left + 'px';
+    el.style.top = e.clientY - r.top + 'px';
+    el.innerHTML = '<svg viewBox="0 0 24 24" width="110" height="110" fill="currentColor"><path d="M12 21s-7.5-4.6-10-9.3C.4 8.4 2.3 4.5 6 4.1c2.2-.2 3.7 1 4.7 2.4h2.6c1-1.4 2.5-2.6 4.7-2.4 3.7.4 5.6 4.3 4 7.6C19.5 16.4 12 21 12 21z"/></svg>';
+    slide.appendChild(el);
+    setTimeout(() => el.remove(), 800);
+  }
+
+  (function loop(now) {
+    players.forEach((p) => p.tick(now));
+    requestAnimationFrame(loop);
+  })(performance.now());
+
+  // Chỉ trình phát trên cùng được phép phát
+  function refreshPlayback() {
+    const top = overlayStack.length ? overlayStack[overlayStack.length - 1].player : homePlayer && state.view === 'home' ? homePlayer : null;
+    players.forEach((p) => p.setEnabled(p === top && !document.hidden));
+  }
+  document.addEventListener('visibilitychange', refreshPlayback);
+
+  /* ------------------------------------------------------------ */
+  /* Hành động                                                    */
+  /* ------------------------------------------------------------ */
+  async function doAction(act, p, slide) {
+    try {
+      if (act === 'like' || act === 'save') {
+        if (!requireLogin()) return;
+        // Cập nhật lạc quan
+        const key = act === 'like' ? 'liked' : 'saved';
+        const cnt = act === 'like' ? 'likes' : 'saves';
+        const opt = { ...p, [key]: !p[key], [cnt]: p[cnt] + (p[key] ? -1 : 1) };
+        updatePost(opt);
+        updatePost(await api(`/api/posts/${p.id}/${act}`, { method: 'POST' }));
+        if (act === 'save') toast(opt.saved ? 'Đã lưu vào bộ sưu tập' : 'Đã bỏ lưu');
+      } else if (act === 'comment') {
+        openComments(p.id);
+      } else if (act === 'share') {
+        const url = `${location.origin}/#/p/${p.id}`;
+        let shared = false;
+        if (navigator.share) {
+          try {
+            await navigator.share({ title: 'Hồng Lĩnh', text: p.caption, url });
+            shared = true;
+          } catch (err) {
+            if (err && err.name === 'AbortError') return;
+          }
+        }
+        if (!shared) {
+          try {
+            await navigator.clipboard.writeText(url);
+            toast('Đã sao chép liên kết');
+          } catch {
+            prompt('Sao chép liên kết:', url);
+          }
+        }
+        updatePost(await api(`/api/posts/${p.id}/share`, { method: 'POST' }));
+      }
+    } catch (err) {
+      toast(err.message);
+    }
+  }
+
+  async function doFollow(username) {
+    if (!requireLogin()) return null;
+    try {
+      const u = await api(`/api/users/${encodeURIComponent(username)}/follow`, { method: 'POST' });
+      updateAuthorFollow(username, u.followed);
+      toast(u.followed ? `Đã follow @${username}` : `Đã bỏ follow @${username}`);
+      return u;
+    } catch (err) {
+      toast(err.message);
+      return null;
+    }
+  }
+
+  /* ------------------------------------------------------------ */
+  /* Trang chủ                                                    */
+  /* ------------------------------------------------------------ */
+  let homePlayer = null;
+
+  async function loadFeed() {
+    const feed = $('#feed');
+    if (homePlayer) homePlayer.destroy();
+    homePlayer = null;
+    try {
+      const data = await api('/api/feed?tab=' + state.tab);
+      let emptyHtml;
+      if (data.needLogin) {
+        emptyHtml = `<div class="empty">${I.icon('friends')}<div>Đăng nhập để xem video từ những người bạn follow</div>
+          <button class="btn btn-primary" data-do="login" type="button">Đăng nhập</button></div>`;
+      } else if (state.tab === 'following') {
+        emptyHtml = `<div class="empty">${I.icon('friends')}<div>Bạn chưa follow ai hoặc họ chưa đăng bài.<br>Hãy khám phá mục <b>Đề xuất</b>!</div></div>`;
+      } else {
+        emptyHtml = `<div class="empty">${I.icon('house')}<div>Chưa có bài đăng nào. Hãy là người đầu tiên!</div>
+          <button class="btn btn-primary" data-do="upload" type="button">Đăng bài</button></div>`;
+      }
+      homePlayer = createPlayer(feed, data.posts, { emptyHtml });
+      refreshPlayback();
+    } catch (err) {
+      feed.innerHTML = `<div class="empty">Không tải được dữ liệu: ${esc(err.message)}</div>`;
+    }
+  }
+
+  $('#feed').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-do]');
+    if (!b) return;
+    if (b.dataset.do === 'login') openAuth();
+    if (b.dataset.do === 'upload') showView('upload');
+  });
+
+  $$('.tab').forEach((t) =>
+    t.addEventListener('click', () => {
+      state.tab = t.dataset.tab;
+      $$('.tab').forEach((x) => x.classList.toggle('active', x === t));
+      loadFeed();
+    })
+  );
+
+  $('#btn-badge').addEventListener('click', () => toast('M15 · Cộng đồng Hồng Lĩnh'));
+  $('#btn-search').addEventListener('click', openSearch);
+
+  /* ------------------------------------------------------------ */
+  /* Lớp phủ (overlay) xếp chồng                                  */
+  /* ------------------------------------------------------------ */
+  const overlayStack = [];
+  function openPanel(html, { cls = '', onClose } = {}) {
+    const ov = $('#overlay');
+    ov.hidden = false;
+    overlayStack.forEach((o) => (o.panel.style.display = 'none'));
+    const panel = document.createElement('div');
+    panel.className = 'panel ' + cls;
+    panel.innerHTML = html;
+    ov.appendChild(panel);
+    const entry = { panel, player: null, onClose };
+    overlayStack.push(entry);
+    panel.addEventListener('click', (e) => {
+      if (e.target.closest('[data-close]')) closePanel();
+    });
+    refreshPlayback();
+    return entry;
+  }
+  function closePanel() {
+    const entry = overlayStack.pop();
+    if (!entry) return;
+    if (entry.player) entry.player.destroy();
+    entry.panel.remove();
+    if (entry.onClose) entry.onClose();
+    const top = overlayStack[overlayStack.length - 1];
+    if (top) top.panel.style.display = '';
+    else $('#overlay').hidden = true;
+    if (/^#\/(p|u)\//.test(location.hash)) history.replaceState(null, '', location.pathname);
+    refreshPlayback();
+  }
+  function closeAllPanels() {
+    while (overlayStack.length) closePanel();
+  }
+  const panelHead = (title) =>
+    `<div class="panel-head"><button class="back" data-close type="button" aria-label="Quay lại">‹</button><h1>${esc(title)}</h1><span></span></div>`;
+
+  function openPlayer(posts, index = 0) {
+    const entry = openPanel(
+      `<button class="back-float" data-close type="button" aria-label="Quay lại">‹</button><div class="feed"></div>`,
+      { cls: 'player' }
+    );
+    entry.player = createPlayer($('.feed', entry.panel), posts, { startIndex: index });
+    refreshPlayback();
+  }
+
+  /* ------------------------------------------------------------ */
+  /* Đăng nhập / Đăng ký                                          */
+  /* ------------------------------------------------------------ */
+  function authFormHtml(mode) {
+    return `
+      <div class="auth-hero">${I.logo()}<h2>Hồng Lĩnh</h2>
+        <div class="muted small">Chia sẻ khoảnh khắc quê hương</div></div>
+      <div class="auth-tabs">
+        <button type="button" data-mode="login" class="${mode === 'login' ? 'active' : ''}">Đăng nhập</button>
+        <button type="button" data-mode="register" class="${mode === 'register' ? 'active' : ''}">Đăng ký</button>
+      </div>
+      <form class="auth-form">
+        <label class="field"><span>Tên đăng nhập</span><input class="input" name="username" autocomplete="username" required placeholder="vd: aihand"></label>
+        ${mode === 'register' ? `<label class="field"><span>Tên hiển thị</span><input class="input" name="name" maxlength="40" placeholder="vd: Ái Hân"></label>` : ''}
+        <label class="field"><span>Mật khẩu</span><input class="input" type="password" name="password" autocomplete="${mode === 'login' ? 'current-password' : 'new-password'}" required minlength="6"></label>
+        <div class="error"></div>
+        <button class="btn btn-primary btn-block" type="submit">${mode === 'login' ? 'Đăng nhập' : 'Tạo tài khoản'}</button>
+      </form>`;
+  }
+
+  function mountAuth(root, onDone) {
+    let mode = 'login';
+    const render = () => {
+      root.innerHTML = authFormHtml(mode);
+      $$('[data-mode]', root).forEach((b) =>
+        b.addEventListener('click', () => { mode = b.dataset.mode; render(); })
+      );
+      const form = $('.auth-form', root);
+      form.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const btn = $('button[type=submit]', form);
+        btn.disabled = true;
+        try {
+          const body = Object.fromEntries(new FormData(form));
+          const data = await api('/api/' + mode, { method: 'POST', body });
+          setSession(data.token, data.me);
+          toast(mode === 'login' ? 'Đăng nhập thành công' : 'Chào mừng bạn đến Hồng Lĩnh!');
+          onDone && onDone();
+          loadFeed();
+        } catch (err) {
+          $('.error', form).textContent = err.message;
+        } finally {
+          btn.disabled = false;
+        }
+      });
+    };
+    render();
+  }
+
+  function openAuth() {
+    const entry = openPanel(panelHead('Tài khoản') + `<div class="panel-body"></div>`);
+    mountAuth($('.panel-body', entry.panel), () => {
+      closePanel();
+      if (state.view !== 'home') showView(state.view);
+    });
+  }
+
+  /* ------------------------------------------------------------ */
+  /* Đăng bài                                                     */
+  /* ------------------------------------------------------------ */
+  function openUpload() {
+    const entry = openPanel(
+      panelHead('Đăng video / hình ảnh') +
+        `<div class="panel-body">
+          <form class="up-form">
+            <label class="picker">
+              <input type="file" name="media" accept="image/*,video/*" hidden>
+              <div class="picker-empty">${I.plusButton()}<div><b>Chọn video hoặc hình ảnh</b></div>
+              <div class="muted small">Khuyến nghị khung dọc 9:16 · tối đa 200MB</div></div>
+            </label>
+            <label class="field" style="margin-top:14px"><span>Mô tả</span>
+              <textarea class="input" name="caption" maxlength="300" placeholder="Góc nhìn của tôi..."></textarea></label>
+            <label class="field"><span>Âm thanh</span>
+              <input class="input" name="music" maxlength="80" placeholder="Âm thanh gốc - @${esc(state.me.username)}"></label>
+            <div class="uploadbar" hidden><i></i></div>
+            <div class="error"></div>
+            <button class="btn btn-primary btn-block" type="submit" disabled>Đăng</button>
+          </form>
+        </div>`
+    );
+    const form = $('.up-form', entry.panel);
+    const input = $('input[type=file]', form);
+    const picker = $('.picker', form);
+    const submit = $('button[type=submit]', form);
+    let objUrl;
+    input.addEventListener('change', () => {
+      const f = input.files[0];
+      if (!f) return;
+      if (objUrl) URL.revokeObjectURL(objUrl);
+      objUrl = URL.createObjectURL(f);
+      $$('.picker > :not(input)', picker).forEach((n) => n.remove());
+      const prev = f.type.startsWith('video/')
+        ? Object.assign(document.createElement('video'), { src: objUrl, controls: true, playsInline: true, muted: true })
+        : Object.assign(document.createElement('img'), { src: objUrl, alt: '' });
+      picker.appendChild(prev);
+      submit.disabled = false;
+    });
+    entry.onClose = () => objUrl && URL.revokeObjectURL(objUrl);
+
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      if (!input.files[0]) return;
+      submit.disabled = true;
+      const bar = $('.uploadbar', form);
+      bar.hidden = false;
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', '/api/posts');
+      xhr.setRequestHeader('Authorization', 'Bearer ' + state.token);
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable) $('i', bar).style.width = (ev.loaded / ev.total) * 100 + '%';
+      };
+      xhr.onload = () => {
+        let data = {};
+        try { data = JSON.parse(xhr.responseText); } catch {}
+        if (xhr.status >= 200 && xhr.status < 300) {
+          toast('Đăng bài thành công!');
+          closePanel();
+          state.tab = 'foryou';
+          $$('.tab').forEach((x) => x.classList.toggle('active', x.dataset.tab === 'foryou'));
+          showView('home');
+          loadFeed();
+        } else {
+          $('.error', form).textContent = data.error || 'Đăng bài thất bại';
+          submit.disabled = false;
+        }
+      };
+      xhr.onerror = () => {
+        $('.error', form).textContent = 'Mất kết nối, vui lòng thử lại';
+        submit.disabled = false;
+      };
+      xhr.send(new FormData(form));
+    });
+  }
+
+  /* ------------------------------------------------------------ */
+  /* Bình luận                                                    */
+  /* ------------------------------------------------------------ */
+  let sheetPostId = null;
+  function commentRow(c) {
+    return `<div class="row">${avatarHtml(c.author)}<div class="grow">
+      <div class="sub">${esc(c.author.name)} · @${esc(c.author.username)}</div>
+      <div class="ctext">${esc(c.text)}</div>
+      <div class="sub small">${timeAgo(c.createdAt)}</div></div></div>`;
+  }
+  async function openComments(id) {
+    sheetPostId = id;
+    const p = postCache.get(id);
+    $('#sheet-title').textContent = `${fmt(p ? p.comments : 0)} bình luận`;
+    $('#sheet-list').innerHTML = '<div class="empty-c">Đang tải...</div>';
+    $('#sheet-backdrop').hidden = false;
+    $('#sheet').classList.add('open');
+    try {
+      const { comments } = await api(`/api/posts/${id}/comments`);
+      $('#sheet-list').innerHTML = comments.length
+        ? comments.map(commentRow).join('')
+        : '<div class="empty-c">Hãy là người đầu tiên bình luận!</div>';
+    } catch (err) {
+      $('#sheet-list').innerHTML = `<div class="empty-c">${esc(err.message)}</div>`;
+    }
+  }
+  function closeComments() {
+    $('#sheet').classList.remove('open');
+    $('#sheet-backdrop').hidden = true;
+    sheetPostId = null;
+  }
+  $('#sheet-close').addEventListener('click', closeComments);
+  $('#sheet-backdrop').addEventListener('click', closeComments);
+  $('#sheet-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!requireLogin()) return;
+    const input = $('#sheet-input');
+    const text = input.value.trim();
+    if (!text || !sheetPostId) return;
+    try {
+      const { comment, post } = await api(`/api/posts/${sheetPostId}/comments`, { method: 'POST', body: { text } });
+      input.value = '';
+      const list = $('#sheet-list');
+      if ($('.empty-c', list)) list.innerHTML = '';
+      list.insertAdjacentHTML('afterbegin', commentRow(comment));
+      updatePost(post);
+      $('#sheet-title').textContent = `${fmt(post.comments)} bình luận`;
+    } catch (err) {
+      toast(err.message);
+    }
+  });
+
+  /* ------------------------------------------------------------ */
+  /* Tìm kiếm                                                     */
+  /* ------------------------------------------------------------ */
+  function gridHtml(posts) {
+    return `<div class="grid">${posts
+      .map(
+        (p, i) => `<div class="cell" data-i="${i}">
+          ${p.type === 'video' ? `<video src="${esc(p.media)}#t=0.1" muted preload="metadata" playsinline></video>` : `<img src="${esc(p.media)}" alt="" loading="lazy">`}
+          <span class="kind">${p.type === 'video' ? '▶' : '🖼'}</span>
+          <span class="views">♥ ${fmt(p.likes)}</span></div>`
+      )
+      .join('')}</div>`;
+  }
+  function bindGrid(root, posts) {
+    $$('.cell', root).forEach((c) => c.addEventListener('click', () => openPlayer(posts, Number(c.dataset.i))));
+  }
+
+  function userRow(u) {
+    const btn = u.isMe
+      ? ''
+      : `<button class="btn-follow ${u.followed ? 'done' : ''}" data-follow="${esc(u.username)}" type="button">${
+          u.followed ? (u.followsYou ? 'Bạn bè' : 'Đang follow') : u.followsYou ? 'Follow lại' : 'Follow'
+        }</button>`;
+    return `<div class="row" data-user="${esc(u.username)}">${avatarHtml(u)}<div class="grow">
+      <div class="title">${esc(u.name)}</div><div class="sub">@${esc(u.username)} · ${fmt(u.followers)} follower</div></div>${btn}</div>`;
+  }
+  function bindUserRows(root, onChange) {
+    root.addEventListener('click', async (e) => {
+      const fb = e.target.closest('[data-follow]');
+      if (fb) {
+        const u = await doFollow(fb.dataset.follow);
+        if (u) {
+          fb.outerHTML = userRow(u).match(/<button[\s\S]*<\/button>/)[0];
+          onChange && onChange();
+        }
+        return;
+      }
+      const row = e.target.closest('[data-user]');
+      if (row) openUser(row.dataset.user);
+    });
+  }
+
+  function openSearch() {
+    const entry = openPanel(
+      `<div class="search-bar"><button class="back" data-close type="button">‹</button>
+        <input class="input" type="search" placeholder="Tìm người dùng, video, âm thanh..." autofocus></div>
+       <div class="panel-body"><div class="muted small">Nhập từ khóa để tìm kiếm</div></div>`
+    );
+    const input = $('input', entry.panel);
+    const body = $('.panel-body', entry.panel);
+    let timer;
+    input.addEventListener('input', () => {
+      clearTimeout(timer);
+      timer = setTimeout(async () => {
+        const q = input.value.trim();
+        if (!q) { body.innerHTML = '<div class="muted small">Nhập từ khóa để tìm kiếm</div>'; return; }
+        try {
+          const { users, posts } = await api('/api/search?q=' + encodeURIComponent(q));
+          body.innerHTML =
+            (users.length ? `<div class="section-title">Người dùng</div><div class="ulist">${users.map(userRow).join('')}</div>` : '') +
+            (posts.length ? `<div class="section-title">Video & hình ảnh</div>${gridHtml(posts)}` : '') +
+            (!users.length && !posts.length ? '<div class="muted">Không tìm thấy kết quả</div>' : '');
+          const ul = $('.ulist', body);
+          if (ul) bindUserRows(ul);
+          bindGrid(body, posts);
+        } catch (err) {
+          body.innerHTML = `<div class="error">${esc(err.message)}</div>`;
+        }
+      }, 250);
+    });
+    setTimeout(() => input.focus(), 50);
+  }
+
+  /* ------------------------------------------------------------ */
+  /* Bạn bè                                                       */
+  /* ------------------------------------------------------------ */
+  async function renderFriends() {
+    const body = $('#friends-body');
+    body.innerHTML = '<div class="muted">Đang tải...</div>';
+    try {
+      const { users } = await api('/api/users');
+      const friends = users.filter((u) => u.followed && u.followsYou);
+      const following = users.filter((u) => u.followed && !u.followsYou);
+      const followers = users.filter((u) => !u.followed && u.followsYou);
+      const suggest = users.filter((u) => !u.followed && !u.followsYou);
+      const sec = (title, list) => (list.length ? `<div class="section-title">${title}</div>${list.map(userRow).join('')}` : '');
+      body.innerHTML =
+        (state.me ? '' : `<div class="row"><div class="grow muted">Đăng nhập để kết bạn và follow mọi người</div><button class="btn btn-primary" data-login type="button">Đăng nhập</button></div>`) +
+        sec('Bạn bè', friends) +
+        sec('Follow bạn', followers) +
+        sec('Đang follow', following) +
+        sec('Gợi ý cho bạn', suggest) +
+        (users.length ? '' : '<div class="muted">Chưa có người dùng nào khác.</div>');
+      const lb = $('[data-login]', body);
+      if (lb) lb.addEventListener('click', openAuth);
+    } catch (err) {
+      body.innerHTML = `<div class="error">${esc(err.message)}</div>`;
+    }
+  }
+  bindUserRows($('#friends-body'), () => setTimeout(renderFriends, 300));
+
+  /* ------------------------------------------------------------ */
+  /* Hộp thư                                                      */
+  /* ------------------------------------------------------------ */
+  const NOTI_TEXT = {
+    like: 'đã thích bài đăng của bạn',
+    comment: 'đã bình luận',
+    follow: 'đã bắt đầu follow bạn',
+    save: 'đã lưu bài đăng của bạn',
+    share: 'đã chia sẻ bài đăng của bạn',
+  };
+  async function renderInbox() {
+    const body = $('#inbox-body');
+    if (!state.me) {
+      body.innerHTML = `<div class="empty">${I.icon('mail')}<div>Đăng nhập để xem thông báo và tin nhắn</div>
+        <button class="btn btn-primary" data-login type="button">Đăng nhập</button></div>`;
+      $('[data-login]', body).addEventListener('click', openAuth);
+      return;
+    }
+    body.innerHTML = '<div class="muted">Đang tải...</div>';
+    try {
+      const { notifications } = await api('/api/inbox');
+      body.innerHTML = notifications.length
+        ? `<div class="section-title">Hoạt động</div>` +
+          notifications
+            .map(
+              (n) => `<div class="row ${n.read ? '' : 'unread'}" data-noti-user="${esc(n.from.username)}" ${n.post ? `data-post="${n.post.id}"` : ''}>
+            ${avatarHtml(n.from)}<div class="grow"><div class="title">${esc(n.from.name)}</div>
+            <div class="sub">${NOTI_TEXT[n.type] || ''}${n.text ? ': ' + esc(n.text) : ''} · ${timeAgo(n.createdAt)}</div></div>
+            ${n.post ? (n.post.type === 'video' ? `<video class="thumb" src="${esc(n.post.media)}#t=0.1" muted preload="metadata"></video>` : `<img class="thumb" src="${esc(n.post.media)}" alt="">`) : ''}
+          </div>`
+            )
+            .join('')
+        : `<div class="empty">${I.icon('mail')}<div>Chưa có thông báo nào</div></div>`;
+      api('/api/inbox/read', { method: 'POST' }).then(checkUnread).catch(() => {});
+    } catch (err) {
+      body.innerHTML = `<div class="error">${esc(err.message)}</div>`;
+    }
+  }
+  $('#inbox-body').addEventListener('click', async (e) => {
+    const row = e.target.closest('[data-noti-user]');
+    if (!row) return;
+    if (row.dataset.post && (e.target.closest('.thumb') || e.target.closest('.grow'))) {
+      try {
+        openPlayer([await api('/api/posts/' + row.dataset.post)]);
+      } catch (err) { toast(err.message); }
+    } else openUser(row.dataset.notiUser);
+  });
+
+  async function checkUnread() {
+    if (!state.token) { $('#inbox-dot').hidden = true; return; }
+    try {
+      const { unread } = await api('/api/inbox/unread');
+      $('#inbox-dot').hidden = !unread;
+    } catch {}
+  }
+  setInterval(checkUnread, 30000);
+
+  /* ------------------------------------------------------------ */
+  /* Hồ sơ                                                        */
+  /* ------------------------------------------------------------ */
+  async function renderProfile(root, username, { inPanel = false } = {}) {
+    root.innerHTML = '<div class="panel-body muted">Đang tải...</div>';
+    let data;
+    try {
+      data = await api('/api/users/' + encodeURIComponent(username));
+    } catch (err) {
+      root.innerHTML = `<div class="panel-body error">${esc(err.message)}</div>`;
+      return;
+    }
+    const u = data.user;
+    let tab = 'posts';
+    const actions = u.isMe
+      ? `<button class="btn btn-ghost" data-edit type="button">Sửa hồ sơ</button><button class="btn btn-ghost" data-logout type="button">Đăng xuất</button>`
+      : `<button class="btn ${u.followed ? 'btn-ghost' : 'btn-primary'}" data-pfollow type="button">${u.followed ? 'Đang follow' : 'Follow'}</button>`;
+    root.innerHTML = `
+      <div class="profile-cover">
+        <div class="top-actions">
+          ${inPanel ? '<button class="back" data-close type="button" style="font-size:26px">‹</button>' : '<span></span>'}
+          <span class="handle">@${esc(u.username)}</span>
+          ${u.isMe ? '<button data-upload type="button" title="Đăng bài" style="font-size:22px">＋</button>' : '<span></span>'}
+        </div>
+        ${avatarHtml(u, 'big-avatar')}
+        <div class="pname">${esc(u.name)}</div>
+        <div class="stats">
+          <div><b>${fmt(u.followingCount)}</b><span>Đang follow</span></div>
+          <div><b>${fmt(u.followers)}</b><span>Follower</span></div>
+          <div><b>${fmt(u.likes)}</b><span>Thích</span></div>
+        </div>
+        <div class="profile-actions">${actions}</div>
+        ${u.bio ? `<div class="bio">${esc(u.bio)}</div>` : ''}
+      </div>
+      <div class="ptabs">
+        <button class="active" data-ptab="posts" type="button">Bài đăng (${u.posts})</button>
+        ${u.isMe ? `<button data-ptab="saved" type="button">Đã lưu</button><button data-ptab="liked" type="button">Đã thích</button>` : ''}
+      </div>
+      <div class="pgrid"></div>`;
+    const drawGrid = () => {
+      const list = data[tab];
+      const g = $('.pgrid', root);
+      g.innerHTML = list.length
+        ? gridHtml(list)
+        : `<div class="empty" style="padding:40px 20px;height:auto">${
+            tab === 'posts' ? (u.isMe ? 'Bạn chưa đăng bài nào' : 'Chưa có bài đăng') : 'Chưa có mục nào'
+          }</div>`;
+      bindGrid(g, list);
+    };
+    drawGrid();
+    $$('[data-ptab]', root).forEach((b) =>
+      b.addEventListener('click', () => {
+        tab = b.dataset.ptab;
+        $$('[data-ptab]', root).forEach((x) => x.classList.toggle('active', x === b));
+        drawGrid();
+      })
+    );
+    const on = (sel, fn) => { const el = $(sel, root); if (el) el.addEventListener('click', fn); };
+    on('[data-edit]', () => openEditProfile(() => renderProfile(root, username, { inPanel })));
+    on('[data-upload]', () => showView('upload'));
+    on('[data-logout]', async () => {
+      try { await api('/api/logout', { method: 'POST' }); } catch {}
+      setSession('', null);
+      toast('Đã đăng xuất');
+      closeAllPanels();
+      showView('profile');
+      loadFeed();
+    });
+    on('[data-pfollow]', async () => {
+      const r = await doFollow(u.username);
+      if (r) renderProfile(root, username, { inPanel });
+    });
+  }
+
+  function openUser(username) {
+    if (state.me && username === state.me.username && !overlayStack.length) return showView('profile');
+    const entry = openPanel('<div class="panel-body" style="padding:0"></div>');
+    renderProfile($('.panel-body', entry.panel), username, { inPanel: true });
+  }
+
+  function openEditProfile(onSaved) {
+    const me = state.me;
+    const entry = openPanel(
+      panelHead('Sửa hồ sơ') +
+        `<div class="panel-body"><form class="edit-form">
+          <div style="text-align:center;margin-bottom:16px">
+            <label style="cursor:pointer;display:inline-block">
+              <span class="ava-prev">${avatarHtml(me, 'big-avatar avatar')}</span>
+              <input type="file" name="avatar" accept="image/*" hidden>
+              <div class="small" style="color:var(--gold-2);margin-top:6px">Đổi ảnh đại diện</div>
+            </label>
+          </div>
+          <label class="field"><span>Tên hiển thị</span><input class="input" name="name" maxlength="40" value="${esc(me.name)}"></label>
+          <label class="field"><span>Tiểu sử</span><textarea class="input" name="bio" maxlength="160">${esc(me.bio || '')}</textarea></label>
+          <div class="error"></div>
+          <button class="btn btn-gold btn-block" type="submit">Lưu</button>
+        </form></div>`
+    );
+    const form = $('.edit-form', entry.panel);
+    const fi = $('input[type=file]', form);
+    fi.addEventListener('change', () => {
+      if (fi.files[0]) $('.ava-prev', form).innerHTML = `<img class="big-avatar avatar" src="${URL.createObjectURL(fi.files[0])}" style="width:96px;height:96px">`;
+    });
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      try {
+        const fd = new FormData(form);
+        if (!fi.files[0]) fd.delete('avatar');
+        state.me = await api('/api/me', { method: 'POST', form: fd });
+        toast('Đã cập nhật hồ sơ');
+        closePanel();
+        onSaved && onSaved();
+        loadFeed();
+      } catch (err) {
+        $('.error', form).textContent = err.message;
+      }
+    });
+  }
+
+  /* ------------------------------------------------------------ */
+  /* Điều hướng                                                   */
+  /* ------------------------------------------------------------ */
+  function showView(name) {
+    if (name === 'upload') {
+      if (!requireLogin()) return;
+      return openUpload();
+    }
+    closeAllPanels();
+    closeComments();
+    state.view = name;
+    $$('.view').forEach((v) => v.classList.toggle('active', v.id === 'view-' + name));
+    $$('.nav-item').forEach((b) => b.classList.toggle('active', b.dataset.view === name));
+    if (name === 'friends') renderFriends();
+    if (name === 'inbox') renderInbox();
+    if (name === 'profile') {
+      const body = $('#profile-body');
+      if (state.me) renderProfile(body, state.me.username);
+      else {
+        body.innerHTML = '<div class="panel-body"></div>';
+        mountAuth($('.panel-body', body), () => showView('profile'));
+      }
+    }
+    refreshPlayback();
+  }
+
+  $$('.nav-item').forEach((b) =>
+    b.addEventListener('click', () => {
+      if (b.dataset.view === 'home' && state.view === 'home') loadFeed();
+      else showView(b.dataset.view);
+    })
+  );
+
+  async function handleHash() {
+    const m = /^#\/(p|u)\/(.+)$/.exec(location.hash);
+    if (!m) return;
+    try {
+      if (m[1] === 'p') openPlayer([await api('/api/posts/' + encodeURIComponent(m[2]))]);
+      else openUser(decodeURIComponent(m[2]));
+    } catch (err) {
+      toast(err.message);
+    }
+  }
+  window.addEventListener('hashchange', handleHash);
+
+  /* ------------------------------------------------------------ */
+  /* Khởi động                                                    */
+  /* ------------------------------------------------------------ */
+  function mountStaticIcons() {
+    $('#brand').innerHTML = `${I.logo()}<div class="logo-text">${I.ornament(false)}<h2>Hồng Lĩnh</h2>${I.ornament(true)}</div>`;
+    $$('.ni').forEach((el) => {
+      const k = el.dataset.icon;
+      el.innerHTML = k === 'plus' ? I.plusButton() : I.icon(k);
+    });
+  }
+
+  async function init() {
+    mountStaticIcons();
+    if (state.token) {
+      try {
+        state.me = await api('/api/me');
+      } catch {
+        setSession('', null);
+      }
+    }
+    checkUnread();
+    await loadFeed();
+    handleHash();
+  }
+  init();
+})();

@@ -1,0 +1,36 @@
+# Hồng Lĩnh
+
+Mạng xã hội chia sẻ **video và hình ảnh dạng dọc**, giao diện chủ đề Hồng Lĩnh (núi xanh, mặt trời vàng, viền vàng).
+
+## Giao diện
+- **Thanh trên:** nút `M15`, tab `Đang Follow` / `Đề xuất`, nút tìm kiếm, logo **Hồng Lĩnh**.
+- **Cột phải:** ảnh đại diện + nút follow (+), **Thích**, **Bình luận**, **Lưu**, **Chia sẻ** (có số đếm kiểu `4,5K`), đĩa nhạc xoay.
+- **Góc dưới trái:** `@tên tài khoản`, mô tả ♫, thanh tiến trình.
+- **Thanh dưới:** `Trang chủ`, `Bạn bè`, nút **+** (đăng bài), `Hộp thư`, `Hồ sơ`.
+
+## Chức năng
+- Đăng ký / đăng nhập tài khoản.
+- Đăng video hoặc hình ảnh (kèm mô tả, tên âm thanh), xem trước, thanh tiến độ tải lên.
+- Feed cuộn dọc toàn màn hình, video tự phát, chạm để dừng, **chạm 2 lần để thả tim**.
+- Bình luận, lưu, chia sẻ liên kết (`/#/p/<id>`), follow.
+- Bạn bè (bạn bè, follow bạn, đang follow, gợi ý), Hộp thư (thông báo thích, bình luận, follow...).
+- Hồ sơ: ảnh đại diện, tiểu sử, số liệu, lưới bài đăng / đã lưu / đã thích, sửa hồ sơ.
+- Tìm kiếm người dùng, video, âm thanh.
+
+## Chạy
+```bash
+npm install
+npm start          # http://localhost:3000
+```
+Biến môi trường: `PORT`, `DATA_DIR` (mặc định `./data`), `MAX_UPLOAD_MB` (mặc định 200).
+
+Lần chạy đầu tạo sẵn tài khoản mẫu **aihand / 123456** với bài đăng mẫu — hãy đổi mật khẩu hoặc xóa khi chạy thật.
+
+## Cấu trúc
+```
+server.js            API (Express) + lưu dữ liệu data/db.json, file tải lên data/uploads
+public/index.html    khung giao diện
+public/css/style.css giao diện
+public/js/icons.js   bộ icon phong cảnh Hồng Lĩnh (SVG)
+public/js/app.js     logic phía trình duyệt
+```

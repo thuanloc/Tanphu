@@ -1,0 +1,419 @@
+'use strict';
+/**
+ * Hồng Lĩnh – máy chủ web
+ * Express + lưu trữ JSON (data/db.json) + file tải lên (data/uploads).
+ */
+const express = require('express');
+const multer = require('multer');
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+
+const PORT = process.env.PORT || 3000;
+const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
+const UPLOAD_DIR = path.join(DATA_DIR, 'uploads');
+const DB_FILE = path.join(DATA_DIR, 'db.json');
+const MAX_UPLOAD_MB = Number(process.env.MAX_UPLOAD_MB || 200);
+
+fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+
+/* ------------------------------------------------------------------ */
+/* Cơ sở dữ liệu JSON đơn giản                                         */
+/* ------------------------------------------------------------------ */
+let db;
+function emptyDb() {
+  return { seq: 1, users: {}, sessions: {}, posts: [], comments: [], notifications: [] };
+}
+function loadDb() {
+  try {
+    db = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
+  } catch {
+    db = emptyDb();
+    seed();
+    saveDbNow();
+  }
+}
+function saveDbNow() {
+  const tmp = DB_FILE + '.tmp';
+  fs.writeFileSync(tmp, JSON.stringify(db));
+  fs.renameSync(tmp, DB_FILE);
+}
+let saveTimer = null;
+function saveDb() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(saveDbNow, 200);
+}
+const nextId = () => db.seq++;
+
+function hashPassword(password, salt = crypto.randomBytes(16).toString('hex')) {
+  const hash = crypto.scryptSync(password, salt, 64).toString('hex');
+  return { salt, hash };
+}
+function checkPassword(user, password) {
+  const { hash } = hashPassword(password, user.salt);
+  return crypto.timingSafeEqual(Buffer.from(hash, 'hex'), Buffer.from(user.hash, 'hex'));
+}
+
+function createUser(username, name, password, extra = {}) {
+  const { salt, hash } = hashPassword(password);
+  db.users[username] = {
+    username, name, bio: '', avatar: '', salt, hash,
+    following: [], createdAt: Date.now(), ...extra,
+  };
+  return db.users[username];
+}
+
+function seed() {
+  createUser('aihand', 'Ái Hân', '123456', {
+    avatar: '/assets/sample.jpg',
+    bio: 'Yêu quê hương Hồng Lĩnh 🌄',
+  });
+  db.posts.push({
+    id: nextId(),
+    author: 'aihand',
+    type: 'image',
+    media: '/assets/sample.jpg',
+    caption: 'Góc nhìn của tôi',
+    music: 'Góc nhìn của tôi - @aihand',
+    createdAt: Date.now(),
+    // Số liệu nền để hiển thị giống thiết kế mẫu
+    base: { likes: 4500, comments: 15, saves: 320, shares: 27 },
+    likedBy: [], savedBy: [], shares: 0, views: 0,
+  });
+}
+
+loadDb();
+
+/* ------------------------------------------------------------------ */
+/* Tiện ích                                                            */
+/* ------------------------------------------------------------------ */
+const USERNAME_RE = /^[a-z0-9._]{3,24}$/;
+
+function publicUser(u, me) {
+  if (!u) return null;
+  const followers = Object.values(db.users).filter((x) => x.following.includes(u.username)).length;
+  const likes = db.posts
+    .filter((p) => p.author === u.username)
+    .reduce((s, p) => s + p.base.likes + p.likedBy.length, 0);
+  return {
+    username: u.username,
+    name: u.name,
+    bio: u.bio,
+    avatar: u.avatar,
+    followingCount: u.following.length,
+    followers,
+    likes,
+    posts: db.posts.filter((p) => p.author === u.username).length,
+    followed: me ? me.following.includes(u.username) : false,
+    followsYou: me ? u.following.includes(me.username) : false,
+    isMe: me ? me.username === u.username : false,
+  };
+}
+
+function postView(p, me) {
+  const a = db.users[p.author];
+  const commentCount = db.comments.filter((c) => c.postId === p.id).length;
+  return {
+    id: p.id,
+    type: p.type,
+    media: p.media,
+    caption: p.caption,
+    music: p.music,
+    createdAt: p.createdAt,
+    author: a
+      ? { username: a.username, name: a.name, avatar: a.avatar, followed: me ? me.following.includes(a.username) : false }
+      : { username: p.author, name: p.author, avatar: '' },
+    likes: p.base.likes + p.likedBy.length,
+    comments: p.base.comments + commentCount,
+    saves: p.base.saves + p.savedBy.length,
+    shares: p.base.shares + p.shares,
+    liked: me ? p.likedBy.includes(me.username) : false,
+    saved: me ? p.savedBy.includes(me.username) : false,
+    isMine: me ? me.username === p.author : false,
+  };
+}
+
+function notify(to, from, type, postId, text = '') {
+  if (!to || to === from) return;
+  db.notifications.push({ id: nextId(), to, from, type, postId, text, createdAt: Date.now(), read: false });
+  if (db.notifications.length > 5000) db.notifications.splice(0, db.notifications.length - 5000);
+}
+
+const findPost = (id) => db.posts.find((p) => p.id === Number(id));
+
+/* ------------------------------------------------------------------ */
+/* Ứng dụng                                                            */
+/* ------------------------------------------------------------------ */
+const app = express();
+app.disable('x-powered-by');
+app.use(express.json({ limit: '1mb' }));
+
+// Xác thực bằng token Bearer
+app.use((req, _res, next) => {
+  const m = /^Bearer (.+)$/.exec(req.headers.authorization || '');
+  const s = m && db.sessions[m[1]];
+  req.me = s ? db.users[s.username] : null;
+  req.token = m ? m[1] : null;
+  next();
+});
+const requireAuth = (req, res, next) =>
+  req.me ? next() : res.status(401).json({ error: 'Bạn cần đăng nhập' });
+
+const upload = multer({
+  storage: multer.diskStorage({
+    destination: UPLOAD_DIR,
+    filename: (_req, file, cb) => {
+      const ext = (path.extname(file.originalname) || '').toLowerCase().replace(/[^.a-z0-9]/g, '').slice(0, 6);
+      cb(null, crypto.randomBytes(12).toString('hex') + ext);
+    },
+  }),
+  limits: { fileSize: MAX_UPLOAD_MB * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    if (/^(image|video)\//.test(file.mimetype)) cb(null, true);
+    else cb(new Error('Chỉ hỗ trợ hình ảnh hoặc video'));
+  },
+});
+
+function newSession(res, user) {
+  const token = crypto.randomBytes(32).toString('hex');
+  db.sessions[token] = { username: user.username, createdAt: Date.now() };
+  saveDb();
+  res.json({ token, me: publicUser(user, user) });
+}
+
+/* --- Tài khoản --- */
+app.post('/api/register', (req, res) => {
+  const username = String(req.body.username || '').trim().toLowerCase().replace(/^@/, '');
+  const name = String(req.body.name || '').trim().slice(0, 40) || username;
+  const password = String(req.body.password || '');
+  if (!USERNAME_RE.test(username))
+    return res.status(400).json({ error: 'Tên đăng nhập 3–24 ký tự: chữ thường, số, dấu chấm, gạch dưới' });
+  if (password.length < 6) return res.status(400).json({ error: 'Mật khẩu tối thiểu 6 ký tự' });
+  if (db.users[username]) return res.status(409).json({ error: 'Tên đăng nhập đã tồn tại' });
+  newSession(res, createUser(username, name, password));
+});
+
+app.post('/api/login', (req, res) => {
+  const username = String(req.body.username || '').trim().toLowerCase().replace(/^@/, '');
+  const u = db.users[username];
+  if (!u || !checkPassword(u, String(req.body.password || '')))
+    return res.status(401).json({ error: 'Sai tên đăng nhập hoặc mật khẩu' });
+  newSession(res, u);
+});
+
+app.post('/api/logout', (req, res) => {
+  if (req.token) delete db.sessions[req.token];
+  saveDb();
+  res.json({ ok: true });
+});
+
+app.get('/api/me', requireAuth, (req, res) => res.json(publicUser(req.me, req.me)));
+
+app.post('/api/me', requireAuth, upload.single('avatar'), (req, res) => {
+  const u = req.me;
+  if (req.body.name !== undefined) u.name = String(req.body.name).trim().slice(0, 40) || u.username;
+  if (req.body.bio !== undefined) u.bio = String(req.body.bio).trim().slice(0, 160);
+  if (req.file) {
+    if (!req.file.mimetype.startsWith('image/')) return res.status(400).json({ error: 'Ảnh đại diện phải là hình ảnh' });
+    u.avatar = '/uploads/' + req.file.filename;
+  }
+  saveDb();
+  res.json(publicUser(u, u));
+});
+
+/* --- Bài đăng --- */
+app.get('/api/feed', (req, res) => {
+  const tab = req.query.tab === 'following' ? 'following' : 'foryou';
+  let list = [...db.posts].sort((a, b) => b.createdAt - a.createdAt);
+  if (tab === 'following') {
+    if (!req.me) return res.json({ posts: [], needLogin: true });
+    list = list.filter((p) => req.me.following.includes(p.author));
+  }
+  res.json({ posts: list.map((p) => postView(p, req.me)) });
+});
+
+app.get('/api/posts/:id', (req, res) => {
+  const p = findPost(req.params.id);
+  if (!p) return res.status(404).json({ error: 'Không tìm thấy bài đăng' });
+  res.json(postView(p, req.me));
+});
+
+app.post('/api/posts', requireAuth, upload.single('media'), (req, res) => {
+  if (!req.file) return res.status(400).json({ error: 'Vui lòng chọn hình ảnh hoặc video' });
+  const p = {
+    id: nextId(),
+    author: req.me.username,
+    type: req.file.mimetype.startsWith('video/') ? 'video' : 'image',
+    media: '/uploads/' + req.file.filename,
+    caption: String(req.body.caption || '').trim().slice(0, 300),
+    music: String(req.body.music || '').trim().slice(0, 80) || `Âm thanh gốc - @${req.me.username}`,
+    createdAt: Date.now(),
+    base: { likes: 0, comments: 0, saves: 0, shares: 0 },
+    likedBy: [], savedBy: [], shares: 0, views: 0,
+  };
+  db.posts.push(p);
+  saveDb();
+  res.json(postView(p, req.me));
+});
+
+app.delete('/api/posts/:id', requireAuth, (req, res) => {
+  const p = findPost(req.params.id);
+  if (!p) return res.status(404).json({ error: 'Không tìm thấy bài đăng' });
+  if (p.author !== req.me.username) return res.status(403).json({ error: 'Không có quyền' });
+  db.posts = db.posts.filter((x) => x !== p);
+  db.comments = db.comments.filter((c) => c.postId !== p.id);
+  if (p.media.startsWith('/uploads/')) fs.unlink(path.join(UPLOAD_DIR, path.basename(p.media)), () => {});
+  saveDb();
+  res.json({ ok: true });
+});
+
+function toggle(field, notifyType) {
+  return (req, res) => {
+    const p = findPost(req.params.id);
+    if (!p) return res.status(404).json({ error: 'Không tìm thấy bài đăng' });
+    const arr = p[field];
+    const i = arr.indexOf(req.me.username);
+    if (i >= 0) arr.splice(i, 1);
+    else {
+      arr.push(req.me.username);
+      if (notifyType) notify(p.author, req.me.username, notifyType, p.id);
+    }
+    saveDb();
+    res.json(postView(p, req.me));
+  };
+}
+app.post('/api/posts/:id/like', requireAuth, toggle('likedBy', 'like'));
+app.post('/api/posts/:id/save', requireAuth, toggle('savedBy', 'save'));
+
+app.post('/api/posts/:id/share', (req, res) => {
+  const p = findPost(req.params.id);
+  if (!p) return res.status(404).json({ error: 'Không tìm thấy bài đăng' });
+  p.shares++;
+  if (req.me) notify(p.author, req.me.username, 'share', p.id);
+  saveDb();
+  res.json(postView(p, req.me));
+});
+
+app.get('/api/posts/:id/comments', (req, res) => {
+  const id = Number(req.params.id);
+  const list = db.comments
+    .filter((c) => c.postId === id)
+    .sort((a, b) => b.createdAt - a.createdAt)
+    .map((c) => {
+      const u = db.users[c.author];
+      return { ...c, author: { username: c.author, name: u ? u.name : c.author, avatar: u ? u.avatar : '' } };
+    });
+  res.json({ comments: list });
+});
+
+app.post('/api/posts/:id/comments', requireAuth, (req, res) => {
+  const p = findPost(req.params.id);
+  if (!p) return res.status(404).json({ error: 'Không tìm thấy bài đăng' });
+  const text = String(req.body.text || '').trim().slice(0, 500);
+  if (!text) return res.status(400).json({ error: 'Bình luận trống' });
+  const c = { id: nextId(), postId: p.id, author: req.me.username, text, createdAt: Date.now() };
+  db.comments.push(c);
+  notify(p.author, req.me.username, 'comment', p.id, text);
+  saveDb();
+  res.json({ comment: { ...c, author: { username: req.me.username, name: req.me.name, avatar: req.me.avatar } }, post: postView(p, req.me) });
+});
+
+/* --- Người dùng --- */
+app.get('/api/users', (req, res) => {
+  const all = Object.values(db.users).filter((u) => !req.me || u.username !== req.me.username);
+  res.json({ users: all.map((u) => publicUser(u, req.me)) });
+});
+
+app.get('/api/users/:username', (req, res) => {
+  const u = db.users[req.params.username];
+  if (!u) return res.status(404).json({ error: 'Không tìm thấy người dùng' });
+  const posts = db.posts
+    .filter((p) => p.author === u.username)
+    .sort((a, b) => b.createdAt - a.createdAt)
+    .map((p) => postView(p, req.me));
+  const saved =
+    req.me && req.me.username === u.username
+      ? db.posts.filter((p) => p.savedBy.includes(u.username)).map((p) => postView(p, req.me))
+      : [];
+  const liked =
+    req.me && req.me.username === u.username
+      ? db.posts.filter((p) => p.likedBy.includes(u.username)).map((p) => postView(p, req.me))
+      : [];
+  res.json({ user: publicUser(u, req.me), posts, saved, liked });
+});
+
+app.post('/api/users/:username/follow', requireAuth, (req, res) => {
+  const u = db.users[req.params.username];
+  if (!u) return res.status(404).json({ error: 'Không tìm thấy người dùng' });
+  if (u.username === req.me.username) return res.status(400).json({ error: 'Không thể tự follow' });
+  const i = req.me.following.indexOf(u.username);
+  if (i >= 0) req.me.following.splice(i, 1);
+  else {
+    req.me.following.push(u.username);
+    notify(u.username, req.me.username, 'follow');
+  }
+  saveDb();
+  res.json(publicUser(u, req.me));
+});
+
+/* --- Tìm kiếm --- */
+app.get('/api/search', (req, res) => {
+  const q = String(req.query.q || '').trim().toLowerCase();
+  if (!q) return res.json({ users: [], posts: [] });
+  const users = Object.values(db.users)
+    .filter((u) => u.username.includes(q) || u.name.toLowerCase().includes(q))
+    .slice(0, 20)
+    .map((u) => publicUser(u, req.me));
+  const posts = db.posts
+    .filter((p) => (p.caption + ' ' + p.music + ' ' + p.author).toLowerCase().includes(q))
+    .sort((a, b) => b.createdAt - a.createdAt)
+    .slice(0, 30)
+    .map((p) => postView(p, req.me));
+  res.json({ users, posts });
+});
+
+/* --- Hộp thư --- */
+app.get('/api/inbox', requireAuth, (req, res) => {
+  const list = db.notifications
+    .filter((n) => n.to === req.me.username)
+    .sort((a, b) => b.createdAt - a.createdAt)
+    .slice(0, 100)
+    .map((n) => {
+      const u = db.users[n.from];
+      const p = n.postId ? findPost(n.postId) : null;
+      return {
+        ...n,
+        from: { username: n.from, name: u ? u.name : n.from, avatar: u ? u.avatar : '' },
+        post: p ? { id: p.id, type: p.type, media: p.media } : null,
+      };
+    });
+  res.json({ notifications: list, unread: list.filter((n) => !n.read).length });
+});
+
+app.get('/api/inbox/unread', (req, res) => {
+  if (!req.me) return res.json({ unread: 0 });
+  res.json({ unread: db.notifications.filter((n) => n.to === req.me.username && !n.read).length });
+});
+
+app.post('/api/inbox/read', requireAuth, (req, res) => {
+  db.notifications.forEach((n) => { if (n.to === req.me.username) n.read = true; });
+  saveDb();
+  res.json({ ok: true });
+});
+
+/* --- File tĩnh --- */
+app.use('/uploads', express.static(UPLOAD_DIR, { maxAge: '7d' }));
+app.use(express.static(path.join(__dirname, 'public')));
+app.get('*', (req, res, next) =>
+  req.path.startsWith('/api/') ? next() : res.sendFile(path.join(__dirname, 'public', 'index.html'))
+);
+
+app.use((err, _req, res, _next) => {
+  const msg = err.code === 'LIMIT_FILE_SIZE' ? `File vượt quá ${MAX_UPLOAD_MB}MB` : err.message || 'Lỗi máy chủ';
+  res.status(400).json({ error: msg });
+});
+
+process.on('SIGINT', () => { saveDbNow(); process.exit(0); });
+process.on('SIGTERM', () => { saveDbNow(); process.exit(0); });
+
+app.listen(PORT, () => console.log(`Hồng Lĩnh đang chạy tại http://localhost:${PORT}`));
