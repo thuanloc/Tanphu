@@ -64,7 +64,7 @@ function createUser(username, name, password, extra = {}) {
 }
 
 function seed() {
-  createUser('aihand', 'Ái Hân', '123456', {
+  createUser('aihand', 'Ái Hân', process.env.SEED_PASSWORD || '123456', {
     avatar: '/assets/sample.jpg',
     bio: 'Yêu quê hương Hồng Lĩnh 🌄',
   });
@@ -437,9 +437,22 @@ app.post('/api/inbox/read', requireAuth, (req, res) => {
 });
 
 /* --- Phát trực tiếp (WebRTC, máy chủ chỉ chuyển tín hiệu qua SSE) --- */
-const ICE_SERVERS = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] }];
-if (process.env.TURN_URL)
-  ICE_SERVERS.push({ urls: process.env.TURN_URL, username: process.env.TURN_USER, credential: process.env.TURN_PASS });
+const STUN = { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] };
+const TURN_URLS = (process.env.TURN_URL || '').split(',').map((x) => x.trim()).filter(Boolean);
+// TURN_SECRET (khuyên dùng): cấp mật khẩu TURN tạm thời 12 giờ, khớp "use-auth-secret" của coturn.
+// Hoặc TURN_USER/TURN_PASS: mật khẩu cố định.
+function iceServers() {
+  const list = [STUN];
+  if (!TURN_URLS.length) return list;
+  if (process.env.TURN_SECRET) {
+    const username = Math.floor(Date.now() / 1000) + 12 * 3600 + ':honglinh';
+    const credential = crypto.createHmac('sha1', process.env.TURN_SECRET).update(username).digest('base64');
+    list.push({ urls: TURN_URLS, username, credential });
+  } else if (process.env.TURN_USER) {
+    list.push({ urls: TURN_URLS, username: process.env.TURN_USER, credential: process.env.TURN_PASS });
+  }
+  return list;
+}
 
 const lives = new Map(); // id -> phiên trực tiếp
 function liveView(l, me) {
@@ -474,7 +487,7 @@ function endLive(l, reason) {
 setInterval(() => lives.forEach((l) => liveBroadcast(l, 'ping', {})), 20000);
 const findLive = (id) => lives.get(String(id));
 
-app.get('/api/config', (_req, res) => res.json({ iceServers: ICE_SERVERS, live: true }));
+app.get('/api/config', (_req, res) => res.json({ iceServers: iceServers(), live: true }));
 
 app.get('/api/lives', (req, res) => {
   res.json({ lives: [...lives.values()].filter((l) => l.hostRes).map((l) => liveView(l, req.me)) });

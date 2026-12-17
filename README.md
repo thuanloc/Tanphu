@@ -45,7 +45,9 @@ npm install
 npm start          # http://localhost:3000
 ```
 Biến môi trường: `PORT`, `DATA_DIR` (mặc định `./data`), `MAX_UPLOAD_MB` (mặc định 200),
-`TURN_URL` / `TURN_USER` / `TURN_PASS` (máy chủ TURN cho phát trực tiếp, nên có khi chạy thật).
+`SEED_PASSWORD` (mật khẩu tài khoản mẫu), `TURN_URL` + `TURN_SECRET` (máy chủ TURN cho phát trực tiếp).
+
+**Đưa lên máy chủ thật:** xem [DEPLOY.md](DEPLOY.md) — cài tự động bằng `deploy/install.sh`.
 
 ### Lưu ý về phát trực tiếp
 - Cần chạy bản có máy chủ trên địa chỉ **https** (trình duyệt chỉ cho dùng camera trên https).
