@@ -81,6 +81,17 @@
     return new Date(ts).toLocaleDateString('vi-VN');
   }
 
+  // Ngày đăng kiểu Zalo: mới thì "x phút/giờ trước", trong năm "5-18", năm cũ "2024-5-18"
+  function postDate(ts) {
+    if (!ts) return '';
+    const s = Math.floor((Date.now() - ts) / 1000);
+    if (s < 60) return 'Vừa xong';
+    if (s < 3600) return Math.floor(s / 60) + ' phút trước';
+    if (s < 86400) return Math.floor(s / 3600) + ' giờ trước';
+    const d = new Date(ts), md = `${d.getMonth() + 1}-${d.getDate()}`;
+    return d.getFullYear() === new Date().getFullYear() ? md : `${d.getFullYear()}-${md}`;
+  }
+
   function avatarHtml(u, cls = 'avatar') {
     if (u && u.avatar) return `<img class="${cls}" src="${esc(u.avatar)}" alt="" loading="lazy">`;
     const ch = ((u && (u.name || u.username)) || '?').trim().charAt(0).toUpperCase();
@@ -158,7 +169,7 @@
         <button class="disc-btn" type="button" aria-label="Âm thanh">${I.disc()}<span class="note">♫</span></button>
       </div>
       <div class="info">
-        <a class="user go-user" href="#/u/${esc(p.author.username)}">@${esc(p.author.username)}</a>
+        <div class="byline"><a class="user go-user" href="#/u/${esc(p.author.username)}">${esc(p.author.name || p.author.username)}</a><span class="pdate"> · ${postDate(p.createdAt)}</span></div>
         <div class="caption">${p.visibility && p.visibility !== 'public' ? `<span class="vis-tag">${p.visibility === 'private' ? '🔒 Chỉ mình tôi' : '👥 Bạn bè'}</span>` : ''}${linkify(p.caption)}<span class="music-note">♫</span></div>
       </div>
       <div class="progress"><div class="track"><div class="fill"></div><div class="knob"></div></div></div>
