@@ -50,6 +50,16 @@
     );
   }
 
+  // Thư viện nhạc nền có sẵn (tự soạn, không vướng bản quyền)
+  const TRACKS = [
+    { id: 'binh-minh-hong-linh', title: 'Bình minh Hồng Lĩnh', mood: 'Tươi sáng' },
+    { id: 'song-la-em-dem', title: 'Sông La êm đềm', mood: 'Nhẹ nhàng' },
+    { id: 'gio-nui', title: 'Gió núi', mood: 'Sâu lắng' },
+    { id: 'hoa-loa-ken', title: 'Hoa loa kèn', mood: 'Trong trẻo' },
+    { id: 'nhip-que', title: 'Nhịp quê', mood: 'Vui tươi' },
+  ];
+  const trackUrl = (id) => `assets/music/${id}.mp3`;
+
   const esc = (s) =>
     String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -133,7 +143,8 @@
       ${media}
       <div class="shade"></div>
       <div class="paused-ico"><svg width="34" height="34" viewBox="0 0 24 24" fill="#fff"><path d="M7 4l13 8-13 8z"/></svg><span>Chạm để phát</span></div>
-      ${p.type === 'video' ? `<button class="mute-btn" type="button"></button>` : ''}
+      ${p.audio ? `<audio class="bgm" src="${esc(p.audio)}" loop preload="none"></audio>` : ''}
+      ${p.type === 'video' || p.audio ? `<button class="mute-btn" type="button"></button>` : ''}
       <div class="side">
         <div class="avatar-wrap">
           <button class="go-user" type="button" aria-label="Hồ sơ">${avatarHtml(p.author)}</button>
@@ -216,21 +227,29 @@
     );
 
     function videoOf(s) { return s && $('video', s); }
+    function audioOf(s) { return s && $('audio.bgm', s); }
     function syncMuteBtn(s) {
       const b = s && $('.mute-btn', s);
       if (b) b.textContent = state.muted ? '🔇 Bật tiếng' : '🔊';
     }
     function play(s) {
       const v = videoOf(s);
+      const au = audioOf(s);
       s.classList.remove('paused');
+      syncMuteBtn(s);
+      if (au) {
+        // Nhạc nền thay cho âm thanh gốc của video
+        if (state.muted) au.pause();
+        else au.play().catch(() => { state.muted = true; syncAllMute(); });
+      }
       if (v) {
-        v.muted = state.muted;
+        v.muted = au ? true : state.muted;
         syncMuteBtn(s);
         v.play().catch(() => {
           // Trình duyệt chặn phát có tiếng → phát không tiếng
           state.muted = true;
           v.muted = true;
-          syncMuteBtn(s);
+          syncAllMute();
           v.play().then(() => s.classList.remove('paused')).catch(() => s.classList.add('paused'));
         });
       }
@@ -238,7 +257,10 @@
     function stop(s) {
       const v = videoOf(s);
       if (v) v.pause();
+      const au = audioOf(s);
+      if (au) au.pause();
     }
+    ctl.replay = () => ctl.enabled && ctl.active && play(ctl.active);
     function setActive(s) {
       if (ctl.active === s) return;
       if (ctl.active) stop(ctl.active);
@@ -291,13 +313,11 @@
       const men = t.closest('[data-mention]');
       if (men) return openUser(men.dataset.mention);
       if (t.closest('.more-btn')) return postMenu(p);
-      if (t.closest('.mute-btn')) {
-        state.muted = !state.muted;
-        $$('video').forEach((v) => (v.muted = state.muted));
-        $$('.mute-btn').forEach((b) => (b.textContent = state.muted ? '🔇 Bật tiếng' : '🔊'));
-        return;
+      if (t.closest('.mute-btn')) return toggleSound();
+      if (t.closest('.disc-btn')) {
+        if (state.muted) toggleSound();
+        return toast('♫ ' + p.music);
       }
-      if (t.closest('.disc-btn')) return toast('♫ ' + p.music);
       const act = t.closest('.act');
       if (act) return doAction(act.dataset.act, p, slide);
       const prog = t.closest('.progress');
@@ -322,12 +342,17 @@
       tapTimer = setTimeout(() => {
         tapTimer = null;
         const v = videoOf(slide);
+        const au = audioOf(slide);
         if (v) {
-          if (v.paused) { slide.classList.remove('paused'); v.play().catch(() => {}); }
-          else { v.pause(); slide.classList.add('paused'); }
+          if (v.paused) { slide.classList.remove('paused'); v.play().catch(() => {}); if (au && !state.muted) au.play().catch(() => {}); }
+          else { v.pause(); if (au) au.pause(); slide.classList.add('paused'); }
         } else {
           slide.classList.toggle('paused');
           ctl.start = performance.now();
+          if (au) {
+            if (slide.classList.contains('paused')) au.pause();
+            else if (!state.muted) au.play().catch(() => {});
+          }
         }
       }, 260);
     }, { signal: abort.signal });
@@ -342,6 +367,18 @@
       });
     }
     return ctl;
+  }
+
+  function syncAllMute() {
+    $$('.mute-btn').forEach((b) => (b.textContent = state.muted ? '🔇 Bật tiếng' : '🔊'));
+  }
+  // Bật/tắt tiếng cho toàn bộ (video và nhạc nền)
+  function toggleSound() {
+    state.muted = !state.muted;
+    $$('.slide video').forEach((v) => (v.muted = state.muted || !!$('audio.bgm', v.closest('.slide'))));
+    if (state.muted) $$('audio.bgm').forEach((a) => a.pause());
+    syncAllMute();
+    players.forEach((p) => p.replay && p.replay());
   }
 
   function burst(slide, e) {
@@ -693,9 +730,19 @@
     const cfg = await getConfig();
     if (!cfg.live || !liveSupported()) {
       body.innerHTML = `<div class="create-hero"><div class="live-big">LIVE</div><h2>Phát trực tiếp</h2>
-        <p class="muted">${!cfg.live
-          ? 'Phát trực tiếp cần chạy bản có máy chủ (npm start) trên địa chỉ https. Bản xem thử hiện tại không có máy chủ nên chưa phát được.'
-          : 'Trình duyệt này không cho phép dùng camera. Hãy mở web bằng Safari/Chrome trên địa chỉ https.'}</p></div>`;
+        ${!cfg.live
+          ? `<p class="muted">Bản xem thử này chạy bên trong Claude: ở đây trình duyệt <b>không cho dùng camera</b> và không có máy chủ chuyển hình, nên chưa phát được.</p>
+             <div class="live-howto">
+               <b>Để phát trực tiếp thật:</b>
+               <ol>
+                 <li>Bấm nút dưới để tạo bản web riêng trên Render (miễn phí, có https sẵn).</li>
+                 <li>Đăng nhập Render bằng tài khoản GitHub, bấm <b>Deploy</b>, chờ 3–5 phút.</li>
+                 <li>Mở địa chỉ <b>…onrender.com</b> Render cấp trên điện thoại, đăng ký rồi bấm <b>+ → Trực tiếp</b>.</li>
+               </ol>
+               <a class="btn btn-primary btn-block" href="https://render.com/deploy?repo=https://github.com/thuanloc/Tanphu" target="_blank" rel="noopener">Tạo bản web để phát trực tiếp</a>
+               <p class="muted small">Gói miễn phí chỉ để dùng thử: web “ngủ” khi 15 phút không ai dùng và dữ liệu bị xóa. Dùng lâu dài: xem DEPLOY.md.</p>
+             </div>`
+          : '<p class="muted">Trình duyệt này không cho phép dùng camera. Hãy mở web bằng Safari/Chrome trên địa chỉ https và cho phép quyền camera.</p>'}</div>`;
       return;
     }
     body.innerHTML = `
@@ -1011,8 +1058,15 @@
               <input type="range" class="cover-range" min="0" max="100" value="5" step="0.1">
               <div class="muted small">Kéo để chọn khung hình làm ảnh bìa</div>
             </div>` : ''}
-            <label class="field"><span>♫ Âm thanh</span>
-              <input class="input" name="music" maxlength="80" placeholder="Âm thanh gốc - @${esc(state.me.username)}"></label>
+            <div class="field"><span>♫ Thêm nhạc</span>
+              <div class="music-list">
+                <label class="mrow"><input type="radio" name="track" value="" checked><span class="mt">${isVideo ? '🎙️ Âm thanh gốc của video' : '🔕 Không dùng nhạc'}</span></label>
+                ${TRACKS.map((t) => `<label class="mrow"><input type="radio" name="track" value="${t.id}"><span class="mt">♫ ${esc(t.title)}<small>${esc(t.mood)} · Nhạc Hồng Lĩnh</small></span><button type="button" class="mprev" data-prev="${t.id}" aria-label="Nghe thử">▶</button></label>`).join('')}
+                <label class="mrow"><input type="radio" name="track" value="__file"><span class="mt">📁 Chọn nhạc từ máy<small data-afile>MP3, M4A, WAV… tối đa 200MB</small></span></label>
+              </div>
+              <input class="vh" type="file" accept="audio/*" data-audio>
+              <input class="input" name="music" maxlength="80" placeholder="Tên âm thanh (tự điền khi chọn nhạc)" style="margin-top:8px">
+            </div>
             <div class="field"><span>Ai có thể xem bài đăng này</span>
               <div class="seg">
                 <label><input type="radio" name="visibility" value="public" checked><span>🌏 Mọi người</span></label>
@@ -1031,8 +1085,39 @@
           </form>
         </div>`
     );
-    entry.onClose = () => objUrl && URL.revokeObjectURL(objUrl);
+    const previewer = new Audio();
+    previewer.loop = true;
+    entry.onClose = () => { objUrl && URL.revokeObjectURL(objUrl); previewer.pause(); };
     const form = $('.compose', entry.panel);
+    let audioFile = null;
+    const musicName = $('[name=music]', form);
+    const audioInput = $('[data-audio]', form);
+    $$('[data-prev]', form).forEach((b) =>
+      b.addEventListener('click', (e) => {
+        e.preventDefault();
+        const src = trackUrl(b.dataset.prev);
+        const playing = !previewer.paused && previewer.src.endsWith(src);
+        $$('[data-prev]', form).forEach((x) => (x.textContent = '▶'));
+        if (playing) return previewer.pause();
+        previewer.src = src;
+        previewer.play().then(() => (b.textContent = '⏸')).catch(() => toast('Không phát được nhạc thử'));
+      })
+    );
+    $$('[name=track]', form).forEach((r) =>
+      r.addEventListener('change', () => {
+        if (r.value === '__file') return audioInput.click();
+        const t = TRACKS.find((x) => x.id === r.value);
+        musicName.value = t ? `${t.title} - Nhạc Hồng Lĩnh` : '';
+      })
+    );
+    audioInput.addEventListener('change', () => {
+      const f = audioInput.files[0];
+      if (!f) return;
+      if (!f.type.startsWith('audio/')) return toast('Vui lòng chọn file nhạc');
+      audioFile = f;
+      $('[data-afile]', form).textContent = f.name;
+      musicName.value = f.name.replace(/\.[^.]+$/, '').slice(0, 80);
+    });
     const ta = $('textarea', form);
     const submit = $('button[type=submit]', form);
     const counter = $('.counter', form);
@@ -1087,7 +1172,11 @@
         fd.append('bg', String(textPost.bg));
       } else fd.append('media', file, file.name || (isVideo ? 'video.mp4' : 'image.jpg'));
       fd.append('caption', ta.value);
-      fd.append('music', $('[name=music]', form).value);
+      fd.append('music', musicName.value);
+      const track = $('[name=track]:checked', form).value;
+      if (track === '__file' && audioFile) fd.append('audio', audioFile, audioFile.name);
+      else if (track && track !== '__file') fd.append('track', track);
+      previewer.pause();
       fd.append('visibility', $('[name=visibility]:checked', form).value);
       fd.append('allowComments', $('[name=allowComments]', form).checked ? '1' : '0');
       const cover = await grabCover();

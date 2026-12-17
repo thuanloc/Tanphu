@@ -556,3 +556,45 @@ textarea.input { resize: vertical; min-height: 84px; }
   background: rgba(0, 0, 0, 0.7); text-align: center; font-size: 15px; line-height: 1.4;
 }
 .video-msg small { color: var(--muted); font-size: 13px; }
+
+/* ---- Logo nhỏ gọn hơn ---- */
+:root { --head-h: calc(74px + env(safe-area-inset-top)); }
+.topbar { padding-top: calc(6px + env(safe-area-inset-top)); padding-bottom: 4px; }
+.badge-m15 { font-size: 13px; padding: 4px 11px; }
+.tab { font-size: 16px; padding: 2px 0 6px; }
+.icon-btn svg { width: 26px; height: 26px; }
+.brand { margin-top: 0; flex-direction: row; justify-content: center; gap: 4px; }
+.brand .logo-mark { width: 54px; height: 18px; }
+.brand .logo-text { margin-top: 0; gap: 4px; }
+.brand .logo-text h2 { font-size: 19px; letter-spacing: .3px; }
+.brand .ornament { width: 30px; height: 8px; }
+
+/* ---- Cột nút bên phải: gọn, đều nhau ---- */
+.side {
+  right: 6px; bottom: clamp(56px, 11cqh, 84px); width: 58px;
+  gap: clamp(6px, 1.4cqh, 10px); justify-content: flex-end;
+}
+.side .act { gap: 0; }
+.side .act .hl-icon { width: clamp(34px, 7cqh, 46px); height: clamp(34px, 7cqh, 46px); }
+.side .count { font-size: clamp(11px, 2.4cqh, 13px); line-height: 1.1; margin-top: -1px; }
+.side .avatar-wrap { width: clamp(38px, 7.5cqh, 46px); height: calc(clamp(38px, 7.5cqh, 46px) + 8px); margin-bottom: 2px; }
+.side .avatar { width: clamp(38px, 7.5cqh, 46px); height: clamp(38px, 7.5cqh, 46px); }
+.side .disc-btn { margin-top: 0; }
+.side .disc-btn .hl-icon { width: clamp(32px, 6.5cqh, 42px); height: clamp(32px, 6.5cqh, 42px); }
+.side .more-btn { width: clamp(28px, 5.5cqh, 34px); height: clamp(28px, 5.5cqh, 34px); }
+
+/* ---- Chọn nhạc ---- */
+.music-list { display: grid; gap: 6px; max-height: 300px; overflow-y: auto; padding-right: 2px; }
+.mrow {
+  display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 12px; cursor: pointer;
+  background: #1d1810; border: 1px solid rgba(232, 189, 87, .2);
+}
+.mrow input { accent-color: var(--red); width: 18px; height: 18px; flex: none; }
+.mrow .mt { flex: 1; display: flex; flex-direction: column; font-size: 15px; min-width: 0; }
+.mrow .mt small { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mrow:has(input:checked) { border-color: var(--gold-2); background: #2a2216; }
+.mprev { width: 36px; height: 36px; border-radius: 50%; background: var(--red); font-size: 13px; flex: none; }
+.live-howto { text-align: left; margin-top: 14px; padding: 14px; border-radius: 14px; background: #1d1810; border: 1px solid rgba(232,189,87,.3); }
+.live-howto ol { padding-left: 20px; margin: 8px 0 14px; line-height: 1.5; font-size: 14px; }
+.live-howto a.btn { text-decoration: none; }
+.live-howto p { margin: 10px 0 0; }

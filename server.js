@@ -89,10 +89,26 @@ if (!db.seedVideo) {
   if (db.users.aihand)
     db.posts.push({
       id: nextId(), author: 'aihand', type: 'video', media: '/assets/sample.mp4', cover: '/assets/sample.jpg',
-      caption: 'Hồng Lĩnh mùa hoa loa kèn #honglinh', music: 'Góc nhìn của tôi - @aihand', createdAt: Date.now(),
+      caption: 'Hồng Lĩnh mùa hoa loa kèn #honglinh', music: 'Sông La êm đềm - Nhạc Hồng Lĩnh', createdAt: Date.now(),
+      audio: '/assets/music/song-la-em-dem.mp3',
       visibility: 'public', allowComments: true,
       base: { likes: 1200, comments: 8, saves: 96, shares: 12 }, likedBy: [], savedBy: [], shares: 0, views: 0,
     });
+  saveDbNow();
+}
+// Gắn nhạc nền cho bài mẫu (một lần)
+if (!db.seedMusic) {
+  db.seedMusic = true;
+  db.posts.forEach((p) => {
+    if (p.author !== 'aihand' || p.audio) return;
+    if (p.media === '/assets/sample.jpg') {
+      p.audio = '/assets/music/binh-minh-hong-linh.mp3';
+      p.music = 'Bình minh Hồng Lĩnh - Nhạc Hồng Lĩnh';
+    } else if (p.media === '/assets/sample.mp4') {
+      p.audio = '/assets/music/song-la-em-dem.mp3';
+      p.music = 'Sông La êm đềm - Nhạc Hồng Lĩnh';
+    }
+  });
   saveDbNow();
 }
 
@@ -132,6 +148,7 @@ function postView(p, me) {
     caption: p.caption,
     music: p.music,
     cover: p.cover || '',
+    audio: p.audio || '',
     text: p.text || '',
     bg: p.bg || 0,
     visibility: p.visibility || 'public',
@@ -199,8 +216,8 @@ const upload = multer({
   }),
   limits: { fileSize: MAX_UPLOAD_MB * 1024 * 1024 },
   fileFilter: (_req, file, cb) => {
-    if (/^(image|video)\//.test(file.mimetype)) cb(null, true);
-    else cb(new Error('Chỉ hỗ trợ hình ảnh hoặc video'));
+    if (/^(image|video|audio)\//.test(file.mimetype)) cb(null, true);
+    else cb(new Error('Chỉ hỗ trợ hình ảnh, video hoặc nhạc'));
   },
 });
 
@@ -268,7 +285,15 @@ app.get('/api/posts/:id', (req, res) => {
   res.json(postView(p, req.me));
 });
 
-const postUpload = upload.fields([{ name: 'media', maxCount: 1 }, { name: 'cover', maxCount: 1 }]);
+const postUpload = upload.fields([{ name: 'media', maxCount: 1 }, { name: 'cover', maxCount: 1 }, { name: 'audio', maxCount: 1 }]);
+// Thư viện nhạc có sẵn (public/assets/music)
+const TRACKS = ['binh-minh-hong-linh', 'song-la-em-dem', 'gio-nui', 'hoa-loa-ken', 'nhip-que'];
+function pickAudio(req) {
+  const af = req.files && req.files.audio && req.files.audio[0];
+  if (af && af.mimetype.startsWith('audio/')) return '/uploads/' + af.filename;
+  const t = String(req.body.track || '');
+  return TRACKS.includes(t) ? `/assets/music/${t}.mp3` : '';
+}
 app.post('/api/posts', requireAuth, postUpload, (req, res) => {
   const file = req.files && req.files.media && req.files.media[0];
   const cover = req.files && req.files.cover && req.files.cover[0];
@@ -289,6 +314,7 @@ app.post('/api/posts', requireAuth, postUpload, (req, res) => {
     allowComments: req.body.allowComments !== '0',
     caption: String(req.body.caption || '').trim().slice(0, 300),
     music: String(req.body.music || '').trim().slice(0, 80) || `Âm thanh gốc - @${req.me.username}`,
+    audio: pickAudio(req),
     createdAt: Date.now(),
     base: { likes: 0, comments: 0, saves: 0, shares: 0 },
     likedBy: [], savedBy: [], shares: 0, views: 0,
@@ -304,7 +330,7 @@ app.delete('/api/posts/:id', requireAuth, (req, res) => {
   if (p.author !== req.me.username) return res.status(403).json({ error: 'Không có quyền' });
   db.posts = db.posts.filter((x) => x !== p);
   db.comments = db.comments.filter((c) => c.postId !== p.id);
-  [p.media, p.cover].forEach((m) => {
+  [p.media, p.cover, p.audio].forEach((m) => {
     if (m && m.startsWith('/uploads/')) fs.unlink(path.join(UPLOAD_DIR, path.basename(m)), () => {});
   });
   saveDb();

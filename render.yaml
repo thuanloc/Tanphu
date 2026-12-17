@@ -1,0 +1,21 @@
+# Triển khai Hồng Lĩnh lên Render bằng một nút bấm (https://render.com/deploy?repo=https://github.com/thuanloc/Tanphu)
+# Gói free: web "ngủ" sau 15 phút không có người dùng và XÓA dữ liệu khi ngủ/khởi động lại — chỉ để dùng thử.
+# Dùng thật: đổi plan sang starter và bỏ dấu # ở phần disk để lưu dữ liệu lâu dài.
+services:
+  - type: web
+    name: hong-linh
+    runtime: node
+    plan: free
+    buildCommand: npm ci --omit=dev
+    startCommand: node server.js
+    healthCheckPath: /api/config
+    envVars:
+      - key: NODE_VERSION
+        value: "20"
+      - key: SEED_PASSWORD
+        generateValue: true
+#    disk:
+#      name: data
+#      mountPath: /var/data
+#      sizeGB: 10
+#      (khi bật disk, thêm biến DATA_DIR=/var/data)

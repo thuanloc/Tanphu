@@ -74,6 +74,13 @@
 
   const SAMPLE_IMG = 'assets/sample.jpg';
   const SAMPLE_VID = 'assets/sample.mp4';
+  const TRACKS = ['binh-minh-hong-linh', 'song-la-em-dem', 'gio-nui', 'hoa-loa-ken', 'nhip-que'];
+  async function pickAudio(src) {
+    const af = field(src, 'audio');
+    if (af && af.size && af.type.startsWith('audio/')) return putFile(af);
+    const t = String(field(src, 'track') || '');
+    return TRACKS.includes(t) ? `assets/music/${t}.mp3` : '';
+  }
   async function init() {
     try { db = JSON.parse(localStorage.getItem(KEY)); } catch { db = null; }
     if (!db) {
@@ -94,9 +101,18 @@
       db.seedVideo = true;
       db.posts.push({
         id: nextId(), author: 'aihand', type: 'video', media: SAMPLE_VID, cover: SAMPLE_IMG,
-        caption: 'Hồng Lĩnh mùa hoa loa kèn #honglinh', music: 'Góc nhìn của tôi - @aihand', createdAt: now(),
+        caption: 'Hồng Lĩnh mùa hoa loa kèn #honglinh', music: 'Sông La êm đềm - Nhạc Hồng Lĩnh', createdAt: now(),
+        audio: 'assets/music/song-la-em-dem.mp3',
         visibility: 'public', allowComments: true,
         base: { likes: 1200, comments: 8, saves: 96, shares: 12 }, likedBy: [], savedBy: [], shares: 0,
+      });
+    }
+    if (!db.seedMusic) {
+      db.seedMusic = true;
+      db.posts.forEach((p) => {
+        if (p.author !== 'aihand' || p.audio) return;
+        if (p.media === SAMPLE_IMG) { p.audio = 'assets/music/binh-minh-hong-linh.mp3'; p.music = 'Bình minh Hồng Lĩnh - Nhạc Hồng Lĩnh'; }
+        else if (p.media === SAMPLE_VID) { p.audio = 'assets/music/song-la-em-dem.mp3'; p.music = 'Sông La êm đềm - Nhạc Hồng Lĩnh'; }
       });
     }
     save();
@@ -137,7 +153,7 @@
     const a = db.users[p.author] || { username: p.author, name: p.author, avatar: '' };
     return {
       id: p.id, type: p.type, media: url(p.media), caption: p.caption, music: p.music, createdAt: p.createdAt,
-      cover: url(p.cover), visibility: p.visibility || 'public', allowComments: p.allowComments !== false,
+      cover: url(p.cover), audio: url(p.audio), visibility: p.visibility || 'public', allowComments: p.allowComments !== false,
       text: p.text || '', bg: p.bg || 0,
       author: { username: a.username, name: a.name, avatar: url(a.avatar), followed: me ? me.following.includes(a.username) : false },
       likes: p.base.likes + p.likedBy.length,
@@ -246,6 +262,7 @@
           allowComments: field(src, 'allowComments') !== '0',
           caption: String(field(src, 'caption') || '').trim().slice(0, 300),
           music: String(field(src, 'music') || '').trim().slice(0, 80) || `Âm thanh gốc - @${u.username}`,
+          audio: await pickAudio(src),
           createdAt: now(), base: { likes: 0, comments: 0, saves: 0, shares: 0 }, likedBy: [], savedBy: [], shares: 0,
         };
         db.posts.push(tp);
@@ -265,6 +282,7 @@
         allowComments: field(src, 'allowComments') !== '0',
         caption: String(field(src, 'caption') || '').trim().slice(0, 300),
         music: String(field(src, 'music') || '').trim().slice(0, 80) || `Âm thanh gốc - @${u.username}`,
+        audio: await pickAudio(src),
         createdAt: now(), base: { likes: 0, comments: 0, saves: 0, shares: 0 }, likedBy: [], savedBy: [], shares: 0,
       };
       db.posts.push(p);
@@ -280,6 +298,7 @@
         db.comments = db.comments.filter((c) => c.postId !== p.id);
         delFile(p.media);
         if (p.cover) delFile(p.cover);
+        if (p.audio) delFile(p.audio);
         save();
         return { ok: true };
       }

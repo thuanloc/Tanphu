@@ -19,6 +19,8 @@ Mạng xã hội chia sẻ **video và hình ảnh dạng dọc**, giao diện c
   - **Ảnh**: chụp ảnh hoặc chọn từ thư viện.
   - **Video**: quay video hoặc chọn từ thư viện.
   - **Chữ**: viết nội dung trên nền màu (7 mẫu nền).
+- **Nhạc nền**: 5 bản nhạc tự soạn (Bình minh Hồng Lĩnh, Sông La êm đềm, Gió núi, Hoa loa kèn, Nhịp quê),
+  nghe thử trước khi chọn, hoặc tải nhạc từ máy; nhạc phát khi xem bài (bấm *Bật tiếng*).
 - Xóa bài của mình (nút ••• trên bài), tạo tài khoản mới / chuyển tài khoản (nút ☰ trên Hồ sơ).
 - Feed cuộn dọc toàn màn hình, video tự phát, chạm để dừng, **chạm 2 lần để thả tim**.
 - Bình luận, lưu, chia sẻ liên kết (`/#/p/<id>`), follow.
@@ -46,6 +48,8 @@ npm start          # http://localhost:3000
 ```
 Biến môi trường: `PORT`, `DATA_DIR` (mặc định `./data`), `MAX_UPLOAD_MB` (mặc định 200),
 `SEED_PASSWORD` (mật khẩu tài khoản mẫu), `TURN_URL` + `TURN_SECRET` (máy chủ TURN cho phát trực tiếp).
+
+**Thử nhanh miễn phí (có phát trực tiếp):** [Deploy lên Render](https://render.com/deploy?repo=https://github.com/thuanloc/Tanphu) — gói free xóa dữ liệu khi web ngủ, chỉ để thử.
 
 **Đưa lên máy chủ thật:** xem [DEPLOY.md](DEPLOY.md) — cài tự động bằng `deploy/install.sh`.
 
