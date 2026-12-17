@@ -17,6 +17,19 @@ Mạng xã hội chia sẻ **video và hình ảnh dạng dọc**, giao diện c
 - Hồ sơ: ảnh đại diện, tiểu sử, số liệu, lưới bài đăng / đã lưu / đã thích, sửa hồ sơ.
 - Tìm kiếm người dùng, video, âm thanh.
 
+## Cài như ứng dụng (PWA)
+Mở web trên điện thoại → bấm **📲 Cài ứng dụng Hồng Lĩnh** (trong trang Hồ sơ), hoặc:
+- Android/Chrome: menu ⋮ → *Cài đặt ứng dụng*.
+- iPhone/Safari: nút Chia sẻ → *Thêm vào MH chính*.
+
+Ứng dụng có icon riêng, mở toàn màn hình như app thật (cần chạy qua HTTPS).
+
+## Hai chế độ chạy
+1. **Có máy chủ** (`npm start`): mọi người dùng chung dữ liệu, thấy bài đăng của nhau.
+2. **Không máy chủ** (đặt thư mục `public/` lên bất kỳ hosting tĩnh nào, ví dụ GitHub Pages):
+   web tự chuyển sang lưu dữ liệu ngay trên trình duyệt (localStorage + IndexedDB). Dùng để xem thử /
+   dùng cá nhân; mỗi thiết bị có dữ liệu riêng.
+
 ## Chạy
 ```bash
 npm install

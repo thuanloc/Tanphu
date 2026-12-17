@@ -11,12 +11,21 @@
     tab: 'foryou',
     view: 'home',
     muted: true,
+    local: false, // true = chạy không cần máy chủ (dữ liệu lưu trên trình duyệt)
   };
 
   /* ------------------------------------------------------------ */
   /* Tiện ích                                                     */
   /* ------------------------------------------------------------ */
   async function api(path, { method = 'GET', body, form } = {}) {
+    if (state.local) {
+      try {
+        return await window.HLLocalApi.handle(method, path, { token: state.token, body, form });
+      } catch (err) {
+        if (err.status === 401 && state.token && !/login|register/.test(path)) setSession('', null);
+        throw err;
+      }
+    }
     const headers = {};
     if (state.token) headers.Authorization = 'Bearer ' + state.token;
     let payload;
@@ -333,7 +342,7 @@
       } else if (act === 'comment') {
         openComments(p.id);
       } else if (act === 'share') {
-        const url = `${location.origin}/#/p/${p.id}`;
+        const url = `${location.href.split('#')[0]}#/p/${p.id}`;
         let shared = false;
         if (navigator.share) {
           try {
@@ -481,7 +490,9 @@
         <label class="field"><span>Mật khẩu</span><input class="input" type="password" name="password" autocomplete="${mode === 'login' ? 'current-password' : 'new-password'}" required minlength="6"></label>
         <div class="error"></div>
         <button class="btn btn-primary btn-block" type="submit">${mode === 'login' ? 'Đăng nhập' : 'Tạo tài khoản'}</button>
-      </form>`;
+      </form>
+      <div style="text-align:center">${installHtml()}</div>
+      ${state.local ? '<div class="local-note">Bản chạy không cần máy chủ: tài khoản và bài đăng được lưu trên thiết bị này.</div>' : ''}`;
   }
 
   function mountAuth(root, onDone) {
@@ -569,6 +580,24 @@
       submit.disabled = true;
       const bar = $('.uploadbar', form);
       bar.hidden = false;
+      const done = () => {
+        toast('Đăng bài thành công!');
+        closePanel();
+        state.tab = 'foryou';
+        $$('.tab').forEach((x) => x.classList.toggle('active', x.dataset.tab === 'foryou'));
+        showView('home');
+        loadFeed();
+      };
+      if (state.local) {
+        $('i', bar).style.width = '60%';
+        api('/api/posts', { method: 'POST', form: new FormData(form) })
+          .then(done)
+          .catch((err) => {
+            $('.error', form).textContent = err.message;
+            submit.disabled = false;
+          });
+        return;
+      }
       const xhr = new XMLHttpRequest();
       xhr.open('POST', '/api/posts');
       xhr.setRequestHeader('Authorization', 'Bearer ' + state.token);
@@ -578,14 +607,8 @@
       xhr.onload = () => {
         let data = {};
         try { data = JSON.parse(xhr.responseText); } catch {}
-        if (xhr.status >= 200 && xhr.status < 300) {
-          toast('Đăng bài thành công!');
-          closePanel();
-          state.tab = 'foryou';
-          $$('.tab').forEach((x) => x.classList.toggle('active', x.dataset.tab === 'foryou'));
-          showView('home');
-          loadFeed();
-        } else {
+        if (xhr.status >= 200 && xhr.status < 300) done();
+        else {
           $('.error', form).textContent = data.error || 'Đăng bài thất bại';
           submit.disabled = false;
         }
@@ -840,6 +863,7 @@
           <div><b>${fmt(u.likes)}</b><span>Thích</span></div>
         </div>
         <div class="profile-actions">${actions}</div>
+        ${u.isMe ? installHtml() : ''}
         ${u.bio ? `<div class="bio">${esc(u.bio)}</div>` : ''}
       </div>
       <div class="ptabs">
@@ -928,6 +952,40 @@
   }
 
   /* ------------------------------------------------------------ */
+  /* Cài ứng dụng (PWA)                                           */
+  /* ------------------------------------------------------------ */
+  let installPrompt = null;
+  const isStandalone = () =>
+    matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+  function installHtml() {
+    return isStandalone() ? '' : '<button class="install-btn" data-install type="button">📲 Cài ứng dụng Hồng Lĩnh</button>';
+  }
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    installPrompt = e;
+  });
+  window.addEventListener('appinstalled', () => {
+    installPrompt = null;
+    $$('[data-install]').forEach((b) => b.remove());
+    toast('Đã cài ứng dụng Hồng Lĩnh');
+  });
+  document.addEventListener('click', async (e) => {
+    if (!e.target.closest('[data-install]')) return;
+    if (installPrompt) {
+      installPrompt.prompt();
+      await installPrompt.userChoice.catch(() => {});
+      installPrompt = null;
+    } else if (/iphone|ipad|ipod/i.test(navigator.userAgent)) {
+      toast('Trên iPhone: mở bằng Safari, bấm nút Chia sẻ rồi chọn "Thêm vào MH chính"');
+    } else {
+      toast('Mở menu trình duyệt (⋮) và chọn "Cài đặt ứng dụng" hoặc "Thêm vào màn hình chính"');
+    }
+  });
+  if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+    navigator.serviceWorker.register('sw.js').catch(() => {});
+  }
+
+  /* ------------------------------------------------------------ */
   /* Điều hướng                                                   */
   /* ------------------------------------------------------------ */
   function showView(name) {
@@ -983,8 +1041,19 @@
     });
   }
 
+  async function detectMode() {
+    try {
+      const r = await fetch('api/feed?tab=foryou', { cache: 'no-store' });
+      const ct = r.headers.get('content-type') || '';
+      if (r.ok && ct.includes('json') && Array.isArray((await r.json()).posts)) return;
+    } catch {}
+    state.local = true;
+    await window.HLLocalApi.init(new URL('assets/sample.jpg', document.baseURI).href);
+  }
+
   async function init() {
     mountStaticIcons();
+    await detectMode();
     if (state.token) {
       try {
         state.me = await api('/api/me');
