@@ -105,9 +105,26 @@
   /* ------------------------------------------------------------ */
   const players = new Set();
 
+  function liveSlideHtml(l) {
+    return `
+    <div class="slide live-slide" data-id="${esc(l.pid)}" data-type="live" data-live="${esc(l.id)}">
+      <div class="live-bg" style="${l.host.avatar ? `background-image:url('${esc(l.host.avatar)}')` : ''}"></div>
+      <div class="live-center">
+        <div class="live-ring">${avatarHtml(l.host, 'avatar')}<span class="live-badge">TRỰC TIẾP</span></div>
+        <b class="lc-name">${esc(l.host.name)}</b>
+        <div class="lc-title">${esc(l.title)}</div>
+        <div class="muted small">👁 ${fmt(l.viewers)} đang xem · ❤️ ${fmt(l.likes)}</div>
+        <button class="btn btn-primary" type="button">Xem trực tiếp</button>
+      </div>
+    </div>`;
+  }
+
   function slideHtml(p) {
+    if (p.type === 'live') return liveSlideHtml(p);
     const media =
-      p.type === 'video'
+      p.type === 'text'
+        ? `<div class="media textcard bg-${p.bg}" data-size="${textSize(p.text)}"><div class="tc-text">${linkify(p.text)}</div></div>`
+        : p.type === 'video'
         ? `<video class="media" src="${esc(p.media)}" playsinline loop muted preload="metadata"></video>`
         : `<img class="media" src="${esc(p.media)}" alt="${esc(p.caption)}">`;
     return `
@@ -137,6 +154,7 @@
   }
 
   function applyPost(slide, p) {
+    if (!slide || p.type === 'live') return;
     const set = (act, n, on) => {
       const b = $(`.act[data-act="${act}"]`, slide);
       $('.count', b).textContent = fmt(n);
@@ -171,6 +189,7 @@
   function createPlayer(container, posts, { startIndex = 0, emptyHtml = '' } = {}) {
     container.innerHTML = posts.length ? posts.map(slideHtml).join('') : emptyHtml;
     posts.forEach((p) => {
+      if (p.type === 'live') return;
       postCache.set(p.id, p);
       applyPost($(`.slide[data-id="${p.id}"]`, container), p);
     });
@@ -232,7 +251,7 @@
     };
     ctl.tick = (now) => {
       const s = ctl.active;
-      if (!s || !ctl.enabled) return;
+      if (!s || !ctl.enabled || s.dataset.type === 'live') return;
       let ratio;
       const v = videoOf(s);
       if (v) ratio = v.duration ? v.currentTime / v.duration : 0;
@@ -247,6 +266,7 @@
     container.addEventListener('click', (e) => {
       const slide = e.target.closest('.slide');
       if (!slide) return;
+      if (slide.dataset.type === 'live') return openLiveViewer(slide.dataset.live);
       const id = Number(slide.dataset.id);
       const p = postCache.get(id);
       const t = e.target;
@@ -405,6 +425,14 @@
     homePlayer = null;
     try {
       const data = await api('/api/feed?tab=' + state.tab);
+      try {
+        const { lives } = await api('/api/lives');
+        const shown = lives.filter((l) => !l.isMine);
+        data.posts = shown
+          .filter((l) => state.tab !== 'following' || l.followed)
+          .map((l) => ({ ...l, type: 'live', pid: 'live-' + l.id }))
+          .concat(data.posts);
+      } catch {}
       let emptyHtml;
       if (data.needLogin) {
         emptyHtml = `<div class="empty">${I.icon('friends')}<div>Đăng nhập để xem video từ những người bạn follow</div>
@@ -549,28 +577,84 @@
   /* ------------------------------------------------------------ */
   /* Đăng bài                                                     */
   /* ------------------------------------------------------------ */
-  /* Bước 1 – màn hình "Tạo": quay video, chụp ảnh hoặc chọn từ thư viện */
-  function openUpload() {
+  /* Bước 1 – màn hình "Tạo": 1 nút đăng mọi thứ · Trực tiếp / Ảnh / Video / Chữ */
+  const TEXT_BGS = 7;
+  function openUpload(startMode = 'video') {
     const entry = openPanel(
-      panelHead('Tạo bài đăng') +
-        `<div class="panel-body create">
-          <div class="create-hero">${I.plusButton()}
-            <h2>Chia sẻ khoảnh khắc của bạn</h2>
-            <p class="muted small">Video hoặc hình ảnh khung dọc 9:16 hiển thị đẹp nhất · tối đa 200MB</p>
-          </div>
-          <div class="create-actions">
-            <button class="create-btn primary" data-pick="video-cam" type="button"><span class="ci">🎥</span><b>Quay video</b><small>Mở camera để quay</small></button>
-            <button class="create-btn" data-pick="photo-cam" type="button"><span class="ci">📷</span><b>Chụp ảnh</b><small>Mở camera để chụp</small></button>
-            <button class="create-btn" data-pick="library" type="button"><span class="ci">🖼️</span><b>Tải lên từ thư viện</b><small>Chọn video hoặc ảnh có sẵn</small></button>
-          </div>
+      panelHead('Tạo') +
+        `<div class="create-wrap">
+          <div class="create-body"></div>
+          <nav class="mode-tabs">
+            <button type="button" data-mode="live"><i class="live-dot"></i>Trực tiếp</button>
+            <button type="button" data-mode="photo">Ảnh</button>
+            <button type="button" data-mode="video">Video</button>
+            <button type="button" data-mode="text">Chữ</button>
+          </nav>
           <input class="vh" type="file" data-input="video-cam" accept="video/*" capture="environment">
+          <input class="vh" type="file" data-input="video-lib" accept="video/*">
           <input class="vh" type="file" data-input="photo-cam" accept="image/*" capture="environment">
-          <input class="vh" type="file" data-input="library" accept="video/*,image/*">
-        </div>`
+          <input class="vh" type="file" data-input="photo-lib" accept="image/*">
+        </div>`,
+      { cls: 'create-panel' }
     );
-    $$('[data-pick]', entry.panel).forEach((b) =>
-      b.addEventListener('click', () => $(`[data-input="${b.dataset.pick}"]`, entry.panel).click())
-    );
+    const body = $('.create-body', entry.panel);
+    let stopPreview = null;
+    entry.onClose = () => stopPreview && stopPreview();
+
+    const pickBtn = (pick, icon, title, sub, primary) =>
+      `<button class="create-btn ${primary ? 'primary' : ''}" data-pick="${pick}" type="button"><span class="ci">${icon}</span><b>${title}</b><small>${sub}</small></button>`;
+
+    function render(mode) {
+      if (stopPreview) { stopPreview(); stopPreview = null; }
+      $$('[data-mode]', entry.panel).forEach((b) => b.classList.toggle('active', b.dataset.mode === mode));
+      if (mode === 'video') {
+        body.innerHTML = `<div class="create-hero">${I.plusButton()}<h2>Đăng video</h2>
+            <p class="muted small">Khung dọc 9:16 hiển thị đẹp nhất · tối đa 200MB</p></div>
+          <div class="create-actions">
+            ${pickBtn('video-cam', '🎥', 'Quay video', 'Mở camera để quay', true)}
+            ${pickBtn('video-lib', '🎞️', 'Chọn video từ thư viện', 'Video có sẵn trong máy')}
+          </div>`;
+      } else if (mode === 'photo') {
+        body.innerHTML = `<div class="create-hero">${I.plusButton()}<h2>Đăng ảnh</h2>
+            <p class="muted small">Chụp mới hoặc chọn ảnh có sẵn</p></div>
+          <div class="create-actions">
+            ${pickBtn('photo-cam', '📷', 'Chụp ảnh', 'Mở camera để chụp', true)}
+            ${pickBtn('photo-lib', '🖼️', 'Chọn ảnh từ thư viện', 'Ảnh có sẵn trong máy')}
+          </div>`;
+      } else if (mode === 'text') {
+        let bg = 0;
+        body.innerHTML = `
+          <div class="textcard editor bg-0"><textarea maxlength="500" placeholder="Bạn đang nghĩ gì?"></textarea></div>
+          <div class="swatches">${Array.from({ length: TEXT_BGS }, (_, i) => `<button type="button" class="sw bg-${i} ${i ? '' : 'on'}" data-bg="${i}" aria-label="Nền ${i + 1}"></button>`).join('')}</div>
+          <div class="muted small tcount">0/500</div>
+          <button class="btn btn-primary btn-block" data-next type="button" disabled>Tiếp</button>`;
+        const card = $('.textcard', body);
+        const ta = $('textarea', body);
+        const next = $('[data-next]', body);
+        ta.addEventListener('input', () => {
+          $('.tcount', body).textContent = ta.value.length + '/500';
+          next.disabled = !ta.value.trim();
+          card.dataset.size = textSize(ta.value);
+        });
+        $$('[data-bg]', body).forEach((b) =>
+          b.addEventListener('click', () => {
+            bg = Number(b.dataset.bg);
+            card.className = 'textcard editor bg-' + bg;
+            $$('[data-bg]', body).forEach((x) => x.classList.toggle('on', x === b));
+          })
+        );
+        next.addEventListener('click', () => openComposer(null, { text: ta.value.trim(), bg }));
+        setTimeout(() => ta.focus(), 50);
+      } else if (mode === 'live') {
+        renderLiveSetup(body, (fn) => (stopPreview = fn));
+      }
+    }
+
+    $$('[data-mode]', entry.panel).forEach((b) => b.addEventListener('click', () => render(b.dataset.mode)));
+    body.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-pick]');
+      if (b) $(`[data-input="${b.dataset.pick}"]`, entry.panel).click();
+    });
     $$('[data-input]', entry.panel).forEach((inp) =>
       inp.addEventListener('change', () => {
         const f = inp.files[0];
@@ -581,25 +665,331 @@
         openComposer(f);
       })
     );
+    render(startMode);
+  }
+
+  const textSize = (t) => (t.length < 40 ? 'l' : t.length < 140 ? 'm' : 's');
+
+  /* ------------------------------------------------------------ */
+  /* Phát trực tiếp                                               */
+  /* ------------------------------------------------------------ */
+  let iceCfg = null;
+  async function getConfig() {
+    if (!iceCfg) iceCfg = await api('/api/config').catch(() => ({ iceServers: [], live: false }));
+    return iceCfg;
+  }
+  const liveSupported = () => !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.RTCPeerConnection);
+
+  async function renderLiveSetup(body, setStop) {
+    const cfg = await getConfig();
+    if (!cfg.live || !liveSupported()) {
+      body.innerHTML = `<div class="create-hero"><div class="live-big">LIVE</div><h2>Phát trực tiếp</h2>
+        <p class="muted">${!cfg.live
+          ? 'Phát trực tiếp cần chạy bản có máy chủ (npm start) trên địa chỉ https. Bản xem thử hiện tại không có máy chủ nên chưa phát được.'
+          : 'Trình duyệt này không cho phép dùng camera. Hãy mở web bằng Safari/Chrome trên địa chỉ https.'}</p></div>`;
+      return;
+    }
+    body.innerHTML = `
+      <div class="live-setup">
+        <video class="live-prev" playsinline muted autoplay></video>
+        <div class="live-setup-ui">
+          <input class="input" data-title maxlength="80" placeholder="Thêm tiêu đề cho buổi phát trực tiếp">
+          <div class="live-setup-row">
+            <button class="btn btn-ghost" data-flip type="button">🔄 Đổi camera</button>
+            <button class="btn btn-primary" data-golive type="button" disabled><i class="live-dot"></i> Phát trực tiếp</button>
+          </div>
+          <div class="error"></div>
+        </div>
+      </div>`;
+    const video = $('.live-prev', body);
+    let facing = 'user';
+    let stream = null;
+    let handedOver = false;
+    const stop = () => { if (!handedOver && stream) stream.getTracks().forEach((t) => t.stop()); };
+    setStop(stop);
+    async function open() {
+      if (stream) stream.getTracks().forEach((t) => t.stop());
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: facing, width: { ideal: 720 }, height: { ideal: 1280 } },
+          audio: { echoCancellation: true, noiseSuppression: true },
+        });
+        video.srcObject = stream;
+        $('[data-golive]', body).disabled = false;
+      } catch (err) {
+        $('.error', body).textContent = 'Không mở được camera/micro: ' + (err.message || err.name) + '. Hãy cho phép quyền camera.';
+      }
+    }
+    $('[data-flip]', body).addEventListener('click', () => { facing = facing === 'user' ? 'environment' : 'user'; open(); });
+    $('[data-golive]', body).addEventListener('click', async () => {
+      if (!stream) return;
+      handedOver = true;
+      const title = $('[data-title]', body).value;
+      closeAllPanels();
+      startLiveHost(stream, title, facing);
+    });
+    open();
+  }
+
+  function sse(url, handlers) {
+    const es = new EventSource(url);
+    Object.entries(handlers).forEach(([ev, fn]) =>
+      es.addEventListener(ev, (e) => { try { fn(JSON.parse(e.data)); } catch (err) { console.warn(err); } })
+    );
+    return es;
+  }
+
+  function liveChatRow(m) {
+    return `<div class="lc-row">${avatarHtml(m.user, 'lc-ava')}<div><b>${esc(m.user.name)}</b> ${esc(m.text)}</div></div>`;
+  }
+  function liveHeart(root) {
+    const h = document.createElement('i');
+    h.className = 'live-heart';
+    h.textContent = ['❤️', '💖', '🧡', '💛', '💚'][Math.floor(Math.random() * 5)];
+    h.style.right = 18 + Math.random() * 30 + 'px';
+    root.appendChild(h);
+    setTimeout(() => h.remove(), 2200);
+  }
+  function liveShell(live, isHost) {
+    return `
+      <video class="live-video" playsinline autoplay ${isHost ? 'muted' : ''}></video>
+      <div class="live-top">
+        <div class="live-host">${avatarHtml(live.host, 'lh-ava')}<div><b>${esc(live.host.name)}</b><small>@${esc(live.host.username)}</small></div></div>
+        <span class="live-badge">TRỰC TIẾP</span>
+        <span class="live-viewers">👁 <b data-viewers>${live.viewers}</b></span>
+        <button class="live-x" data-live-close type="button" aria-label="Đóng">✕</button>
+      </div>
+      <div class="live-title">${esc(live.title)}${isHost ? ' · <span data-timer>00:00</span>' : ''}</div>
+      <div class="live-status" data-status>${isHost ? '' : 'Đang kết nối...'}</div>
+      <div class="live-chat" data-chat></div>
+      <div class="live-hearts" data-hearts></div>
+      <div class="live-bottom">
+        <form class="live-form"><input placeholder="Bình luận..." maxlength="200"></form>
+        ${isHost
+          ? '<button class="live-btn" data-flip type="button" aria-label="Đổi camera">🔄</button><button class="live-btn" data-mic type="button" aria-label="Micro">🎙️</button>'
+          : '<button class="live-btn" data-unmute type="button" aria-label="Bật tiếng">🔇</button><button class="live-btn heart" data-like type="button" aria-label="Thả tim">❤️</button>'}
+      </div>
+      <div class="live-likes">❤️ <b data-likes>${fmt(live.likes)}</b></div>`;
+  }
+  function bindLiveCommon(panel, live, es) {
+    const chat = $('[data-chat]', panel);
+    const addChat = (m) => {
+      chat.insertAdjacentHTML('beforeend', liveChatRow(m));
+      while (chat.children.length > 40) chat.firstElementChild.remove();
+      chat.scrollTop = chat.scrollHeight;
+    };
+    $('.live-form', panel).addEventListener('submit', async (e) => {
+      e.preventDefault();
+      if (!requireLogin()) return;
+      const inp = $('input', e.target);
+      const text = inp.value.trim();
+      if (!text) return;
+      inp.value = '';
+      api(`/api/live/${live.id}/chat`, { method: 'POST', body: { text } }).catch((err) => toast(err.message));
+    });
+    let lastLikes = live.likes;
+    return {
+      hello: (d) => { chat.innerHTML = ''; (d.chat || []).forEach(addChat); },
+      chat: addChat,
+      viewers: (d) => ($('[data-viewers]', panel).textContent = d.viewers),
+      like: (d) => {
+        $('[data-likes]', panel).textContent = fmt(d.likes);
+        const n = Math.min(6, d.likes - lastLikes);
+        lastLikes = d.likes;
+        for (let i = 0; i < n; i++) setTimeout(() => liveHeart($('[data-hearts]', panel)), i * 120);
+      },
+    };
+  }
+
+  async function startLiveHost(stream, title, facing) {
+    let live, key;
+    try {
+      ({ live, key } = await api('/api/live/start', { method: 'POST', body: { title } }));
+    } catch (err) {
+      stream.getTracks().forEach((t) => t.stop());
+      return toast(err.message);
+    }
+    const cfg = await getConfig();
+    const entry = openPanel(liveShell(live, true), { cls: 'live-panel' });
+    const panel = entry.panel;
+    const video = $('.live-video', panel);
+    video.srcObject = stream;
+    const pcs = new Map();
+    const pending = new Map();
+    const signal = (to, data) =>
+      api(`/api/live/${live.id}/signal`, { method: 'POST', body: { to, from: 'host', key, data } }).catch(() => {});
+    const t0 = Date.now();
+    const timer = setInterval(() => {
+      const s = Math.floor((Date.now() - t0) / 1000);
+      const el = $('[data-timer]', panel);
+      if (el) el.textContent = `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
+    }, 1000);
+
+    async function addViewer(cid) {
+      if (pcs.has(cid)) pcs.get(cid).close();
+      const pc = new RTCPeerConnection({ iceServers: cfg.iceServers });
+      pcs.set(cid, pc);
+      stream.getTracks().forEach((t) => pc.addTrack(t, stream));
+      pc.onicecandidate = (ev) => ev.candidate && signal(cid, { candidate: ev.candidate });
+      await pc.setLocalDescription(await pc.createOffer());
+      signal(cid, { sdp: pc.localDescription });
+    }
+    const common = bindLiveCommon(panel, live, null);
+    const es = sse(`api/live/${live.id}/stream?role=host&key=${key}`, {
+      ...common,
+      'viewer-join': (d) => addViewer(d.cid),
+      'viewer-leave': (d) => { const pc = pcs.get(d.cid); if (pc) pc.close(); pcs.delete(d.cid); },
+      signal: async ({ from, data }) => {
+        const pc = pcs.get(from);
+        if (!pc) return;
+        if (data.sdp) {
+          await pc.setRemoteDescription(data.sdp);
+          (pending.get(from) || []).forEach((c) => pc.addIceCandidate(c).catch(() => {}));
+          pending.delete(from);
+        } else if (data.candidate) {
+          if (pc.remoteDescription) pc.addIceCandidate(data.candidate).catch(() => {});
+          else pending.set(from, [...(pending.get(from) || []), data.candidate]);
+        }
+      },
+      end: () => finish(false),
+    });
+    es.onerror = () => { $('[data-status]', panel).textContent = 'Mất kết nối, đang thử lại...'; };
+    es.onopen = () => { $('[data-status]', panel).textContent = ''; };
+
+    let ended = false;
+    function finish(callApi) {
+      if (ended) return;
+      ended = true;
+      clearInterval(timer);
+      es.close();
+      pcs.forEach((pc) => pc.close());
+      stream.getTracks().forEach((t) => t.stop());
+      if (callApi) api(`/api/live/${live.id}/end`, { method: 'POST' }).catch(() => {});
+      if (overlayStack.includes(entry)) {
+        entry.onClose = null;
+        closePanel();
+      }
+      toast('Đã kết thúc phát trực tiếp');
+    }
+    entry.onClose = () => finish(true);
+    $('[data-live-close]', panel).addEventListener('click', () =>
+      actionSheet('Kết thúc phát trực tiếp?', [{ label: 'Kết thúc', danger: true, run: () => finish(true) }])
+    );
+    $('[data-mic]', panel).addEventListener('click', (e) => {
+      const a = stream.getAudioTracks()[0];
+      if (!a) return;
+      a.enabled = !a.enabled;
+      e.currentTarget.textContent = a.enabled ? '🎙️' : '🔇';
+    });
+    $('[data-flip]', panel).addEventListener('click', async () => {
+      try {
+        facing = facing === 'user' ? 'environment' : 'user';
+        const ns = await navigator.mediaDevices.getUserMedia({ video: { facingMode: facing, width: { ideal: 720 }, height: { ideal: 1280 } } });
+        const nt = ns.getVideoTracks()[0];
+        const old = stream.getVideoTracks()[0];
+        stream.removeTrack(old);
+        old.stop();
+        stream.addTrack(nt);
+        pcs.forEach((pc) => pc.getSenders().forEach((s) => s.track && s.track.kind === 'video' && s.replaceTrack(nt)));
+        video.srcObject = stream;
+      } catch (err) {
+        toast('Không đổi được camera');
+      }
+    });
+  }
+
+  async function openLiveViewer(id) {
+    let live;
+    try {
+      live = await api('/api/live/' + encodeURIComponent(id));
+    } catch (err) {
+      return toast(err.message);
+    }
+    if (live.isMine) return toast('Bạn đang phát buổi này trên thiết bị khác');
+    const cfg = await getConfig();
+    const entry = openPanel(liveShell(live, false), { cls: 'live-panel' });
+    const panel = entry.panel;
+    const video = $('.live-video', panel);
+    const status = $('[data-status]', panel);
+    let cid = null;
+    let pc = null;
+    let queue = [];
+    const signal = (data) => api(`/api/live/${live.id}/signal`, { method: 'POST', body: { to: 'host', from: cid, data } }).catch(() => {});
+    const common = bindLiveCommon(panel, live, null);
+    const es = sse(`api/live/${live.id}/stream?role=viewer`, {
+      ...common,
+      hello: (d) => { cid = d.cid; common.hello(d); },
+      signal: async ({ data }) => {
+        if (data.sdp) {
+          if (pc) pc.close();
+          pc = new RTCPeerConnection({ iceServers: cfg.iceServers });
+          pc.ontrack = (ev) => {
+            video.srcObject = ev.streams[0];
+            video.muted = state.muted;
+            video.play().catch(() => { video.muted = true; video.play().catch(() => {}); });
+            status.textContent = '';
+          };
+          pc.onicecandidate = (ev) => ev.candidate && signal({ candidate: ev.candidate });
+          pc.onconnectionstatechange = () => {
+            if (pc.connectionState === 'failed') status.textContent = 'Không kết nối được hình ảnh (mạng chặn). Thử mạng khác.';
+          };
+          await pc.setRemoteDescription(data.sdp);
+          queue.forEach((c) => pc.addIceCandidate(c).catch(() => {}));
+          queue = [];
+          await pc.setLocalDescription(await pc.createAnswer());
+          signal({ sdp: pc.localDescription });
+        } else if (data.candidate) {
+          if (pc && pc.remoteDescription) pc.addIceCandidate(data.candidate).catch(() => {});
+          else queue.push(data.candidate);
+        }
+      },
+      end: () => {
+        status.textContent = 'Phiên trực tiếp đã kết thúc';
+        video.srcObject = null;
+        es.close();
+      },
+    });
+    entry.onClose = () => { es.close(); if (pc) pc.close(); };
+    $('[data-live-close]', panel).addEventListener('click', () => closePanel());
+    $('[data-unmute]', panel).addEventListener('click', (e) => {
+      video.muted = !video.muted;
+      state.muted = video.muted;
+      e.currentTarget.textContent = video.muted ? '🔇' : '🔊';
+      video.play().catch(() => {});
+    });
+    let likeBuf = 0, likeTimer = null;
+    $('[data-like]', panel).addEventListener('click', () => {
+      liveHeart($('[data-hearts]', panel));
+      likeBuf++;
+      clearTimeout(likeTimer);
+      likeTimer = setTimeout(() => {
+        const n = likeBuf;
+        likeBuf = 0;
+        api(`/api/live/${live.id}/like`, { method: 'POST', body: { n } }).catch(() => {});
+      }, 400);
+    });
   }
 
   /* Bước 2 – soạn bài: mô tả, hashtag, ảnh bìa, quyền xem, bình luận */
-  function openComposer(file) {
-    const isVideo = file.type.startsWith('video/');
-    const objUrl = URL.createObjectURL(file);
+  function openComposer(file, textPost) {
+    const isText = !!textPost;
+    const isVideo = !isText && file.type.startsWith('video/');
+    const objUrl = isText ? '' : URL.createObjectURL(file);
     const entry = openPanel(
       panelHead('Đăng') +
         `<div class="panel-body">
           <form class="compose">
             <div class="compose-top">
               <div class="compose-prev">
-                ${isVideo
+                ${isText
+                  ? `<div class="textcard mini bg-${textPost.bg}" data-size="${textSize(textPost.text)}"><div class="tc-text">${esc(textPost.text)}</div></div>`
+                  : isVideo
                   ? `<video src="${objUrl}" playsinline muted loop autoplay preload="auto"></video>`
                   : `<img src="${objUrl}" alt="">`}
-                <span class="prev-tag">${isVideo ? 'Video' : 'Ảnh'}</span>
+                <span class="prev-tag">${isText ? 'Chữ' : isVideo ? 'Video' : 'Ảnh'}</span>
               </div>
               <div class="compose-text">
-                <textarea class="input" name="caption" maxlength="300" placeholder="Viết mô tả cho bài đăng của bạn..."></textarea>
+                <textarea class="input" name="caption" maxlength="300" placeholder="${isText ? 'Thêm mô tả, #hashtag (không bắt buộc)' : 'Viết mô tả cho bài đăng của bạn...'}"></textarea>
                 <div class="chips">
                   <button type="button" class="chip" data-ins="#"># Hashtag</button>
                   <button type="button" class="chip" data-ins="@">@ Nhắc tên</button>
@@ -632,7 +1022,7 @@
           </form>
         </div>`
     );
-    entry.onClose = () => URL.revokeObjectURL(objUrl);
+    entry.onClose = () => objUrl && URL.revokeObjectURL(objUrl);
     const form = $('.compose', entry.panel);
     const ta = $('textarea', form);
     const submit = $('button[type=submit]', form);
@@ -682,7 +1072,11 @@
       const bar = $('.uploadbar', form);
       bar.hidden = false;
       const fd = new FormData();
-      fd.append('media', file, file.name || (isVideo ? 'video.mp4' : 'image.jpg'));
+      if (isText) {
+        fd.append('type', 'text');
+        fd.append('text', textPost.text);
+        fd.append('bg', String(textPost.bg));
+      } else fd.append('media', file, file.name || (isVideo ? 'video.mp4' : 'image.jpg'));
       fd.append('caption', ta.value);
       fd.append('music', $('[name=music]', form).value);
       fd.append('visibility', $('[name=visibility]:checked', form).value);
@@ -831,6 +1225,8 @@
   /* Tìm kiếm                                                     */
   /* ------------------------------------------------------------ */
   function thumbHtml(p, cls = '') {
+    if (p.type === 'text')
+      return `<div class="${cls} textcard thumbcard bg-${p.bg || 0}"><div class="tc-text">${esc((p.text || '').slice(0, 80))}</div></div>`;
     if (p.cover || p.type !== 'video') return `<img class="${cls}" src="${esc(p.cover || p.media)}" alt="" loading="lazy">`;
     const src = p.media.startsWith('blob:') ? p.media : p.media + '#t=0.1';
     return `<video class="${cls}" src="${esc(src)}" muted preload="metadata" playsinline></video>`;
@@ -840,7 +1236,7 @@
       .map(
         (p, i) => `<div class="cell" data-i="${i}">
           ${thumbHtml(p)}
-          <span class="kind">${p.visibility === 'private' ? '🔒 ' : p.visibility === 'friends' ? '👥 ' : ''}${p.type === 'video' ? '▶' : '🖼'}</span>
+          <span class="kind">${p.visibility === 'private' ? '🔒 ' : p.visibility === 'friends' ? '👥 ' : ''}${p.type === 'video' ? '▶' : p.type === 'text' ? 'Aa' : '🖼'}</span>
           <span class="views">♥ ${fmt(p.likes)}</span></div>`
       )
       .join('')}</div>`;
@@ -945,6 +1341,7 @@
     follow: 'đã bắt đầu follow bạn',
     save: 'đã lưu bài đăng của bạn',
     share: 'đã chia sẻ bài đăng của bạn',
+    live: '🔴 đang phát trực tiếp',
   };
   async function renderInbox() {
     const body = $('#inbox-body');
@@ -961,7 +1358,7 @@
         ? `<div class="section-title">Hoạt động</div>` +
           notifications
             .map(
-              (n) => `<div class="row ${n.read ? '' : 'unread'}" data-noti-user="${esc(n.from.username)}" ${n.post ? `data-post="${n.post.id}"` : ''}>
+              (n) => `<div class="row ${n.read ? '' : 'unread'}" data-noti-user="${esc(n.from.username)}" ${n.type === 'live' ? 'data-live' : ''} ${n.post ? `data-post="${n.post.id}"` : ''}>
             ${avatarHtml(n.from)}<div class="grow"><div class="title">${esc(n.from.name)}</div>
             <div class="sub">${NOTI_TEXT[n.type] || ''}${n.text ? ': ' + esc(n.text) : ''} · ${timeAgo(n.createdAt)}</div></div>
             ${n.post ? thumbHtml(n.post, 'thumb') : ''}
@@ -977,6 +1374,13 @@
   $('#inbox-body').addEventListener('click', async (e) => {
     const row = e.target.closest('[data-noti-user]');
     if (!row) return;
+    if (row.dataset.live !== undefined) {
+      try {
+        const { lives } = await api('/api/lives');
+        const l = lives.find((x) => x.host.username === row.dataset.notiUser);
+        return l ? openLiveViewer(l.id) : toast('Phiên trực tiếp đã kết thúc');
+      } catch (err) { return toast(err.message); }
+    }
     if (row.dataset.post && (e.target.closest('.thumb') || e.target.closest('.grow'))) {
       try {
         openPlayer([await api('/api/posts/' + row.dataset.post)]);

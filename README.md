@@ -13,6 +13,12 @@ Mạng xã hội chia sẻ **video và hình ảnh dạng dọc**, giao diện c
 - Đăng bài kiểu TikTok: nút **＋ Đăng video** trên Hồ sơ hoặc nút **+** giữa thanh dưới →
   *Quay video* / *Chụp ảnh* (mở camera) / *Tải lên từ thư viện* → soạn bài: mô tả, `#hashtag`, `@nhắc tên`,
   chọn ảnh bìa từ khung hình video, âm thanh, ai được xem (Mọi người / Bạn bè / Chỉ mình tôi), bật/tắt bình luận.
+- **Một nút + để đăng mọi thứ**, giống TikTok, với 4 chế độ ở dưới màn hình Tạo:
+  - **Trực tiếp**: phát camera + micro theo thời gian thực, người xem bình luận và thả tim trực tiếp,
+    người follow nhận thông báo; phiên trực tiếp hiện ở đầu Trang chủ.
+  - **Ảnh**: chụp ảnh hoặc chọn từ thư viện.
+  - **Video**: quay video hoặc chọn từ thư viện.
+  - **Chữ**: viết nội dung trên nền màu (7 mẫu nền).
 - Xóa bài của mình (nút ••• trên bài), tạo tài khoản mới / chuyển tài khoản (nút ☰ trên Hồ sơ).
 - Feed cuộn dọc toàn màn hình, video tự phát, chạm để dừng, **chạm 2 lần để thả tim**.
 - Bình luận, lưu, chia sẻ liên kết (`/#/p/<id>`), follow.
@@ -38,7 +44,14 @@ Mở web trên điện thoại → bấm **📲 Cài ứng dụng Hồng Lĩnh**
 npm install
 npm start          # http://localhost:3000
 ```
-Biến môi trường: `PORT`, `DATA_DIR` (mặc định `./data`), `MAX_UPLOAD_MB` (mặc định 200).
+Biến môi trường: `PORT`, `DATA_DIR` (mặc định `./data`), `MAX_UPLOAD_MB` (mặc định 200),
+`TURN_URL` / `TURN_USER` / `TURN_PASS` (máy chủ TURN cho phát trực tiếp, nên có khi chạy thật).
+
+### Lưu ý về phát trực tiếp
+- Cần chạy bản có máy chủ trên địa chỉ **https** (trình duyệt chỉ cho dùng camera trên https).
+- Hình được truyền thẳng từ điện thoại người phát tới từng người xem (WebRTC), máy chủ chỉ chuyển tín hiệu.
+  Phù hợp khoảng 10–20 người xem cùng lúc; đông hơn cần máy chủ phát lại (SFU) như LiveKit, mediasoup.
+- Một số mạng di động / mạng công ty chặn kết nối trực tiếp: khi đó cần khai báo máy chủ TURN (ví dụ coturn).
 
 Lần chạy đầu tạo sẵn tài khoản mẫu **aihand / 123456** với bài đăng mẫu — hãy đổi mật khẩu hoặc xóa khi chạy thật.
 

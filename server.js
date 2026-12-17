@@ -120,6 +120,8 @@ function postView(p, me) {
     caption: p.caption,
     music: p.music,
     cover: p.cover || '',
+    text: p.text || '',
+    bg: p.bg || 0,
     visibility: p.visibility || 'public',
     allowComments: p.allowComments !== false,
     createdAt: p.createdAt,
@@ -258,14 +260,19 @@ const postUpload = upload.fields([{ name: 'media', maxCount: 1 }, { name: 'cover
 app.post('/api/posts', requireAuth, postUpload, (req, res) => {
   const file = req.files && req.files.media && req.files.media[0];
   const cover = req.files && req.files.cover && req.files.cover[0];
-  if (!file) return res.status(400).json({ error: 'Vui lòng chọn hình ảnh hoặc video' });
+  const isText = req.body.type === 'text';
+  const text = String(req.body.text || '').trim().slice(0, 500);
+  if (isText && !text) return res.status(400).json({ error: 'Vui lòng nhập nội dung' });
+  if (!isText && !file) return res.status(400).json({ error: 'Vui lòng chọn hình ảnh hoặc video' });
   const vis = ['public', 'friends', 'private'].includes(req.body.visibility) ? req.body.visibility : 'public';
   const p = {
     id: nextId(),
     author: req.me.username,
-    type: file.mimetype.startsWith('video/') ? 'video' : 'image',
-    media: '/uploads/' + file.filename,
-    cover: cover && cover.mimetype.startsWith('image/') ? '/uploads/' + cover.filename : '',
+    type: isText ? 'text' : file.mimetype.startsWith('video/') ? 'video' : 'image',
+    media: isText ? '' : '/uploads/' + file.filename,
+    text: isText ? text : '',
+    bg: isText ? Math.max(0, Math.min(6, parseInt(req.body.bg, 10) || 0)) : 0,
+    cover: !isText && cover && cover.mimetype.startsWith('image/') ? '/uploads/' + cover.filename : '',
     visibility: vis,
     allowComments: req.body.allowComments !== '0',
     caption: String(req.body.caption || '').trim().slice(0, 300),
@@ -393,7 +400,7 @@ app.get('/api/search', (req, res) => {
     .slice(0, 20)
     .map((u) => publicUser(u, req.me));
   const posts = db.posts
-    .filter((p) => canSee(p, req.me) && (p.caption + ' ' + p.music + ' ' + p.author).toLowerCase().includes(q))
+    .filter((p) => canSee(p, req.me) && (p.caption + ' ' + (p.text || '') + ' ' + p.music + ' ' + p.author).toLowerCase().includes(q))
     .sort((a, b) => b.createdAt - a.createdAt)
     .slice(0, 30)
     .map((p) => postView(p, req.me));
@@ -412,7 +419,7 @@ app.get('/api/inbox', requireAuth, (req, res) => {
       return {
         ...n,
         from: { username: n.from, name: u ? u.name : n.from, avatar: u ? u.avatar : '' },
-        post: p ? { id: p.id, type: p.type, media: p.media, cover: p.cover || '' } : null,
+        post: p ? { id: p.id, type: p.type, media: p.media, cover: p.cover || '', text: p.text || '', bg: p.bg || 0 } : null,
       };
     });
   res.json({ notifications: list, unread: list.filter((n) => !n.read).length });
@@ -426,6 +433,151 @@ app.get('/api/inbox/unread', (req, res) => {
 app.post('/api/inbox/read', requireAuth, (req, res) => {
   db.notifications.forEach((n) => { if (n.to === req.me.username) n.read = true; });
   saveDb();
+  res.json({ ok: true });
+});
+
+/* --- Phát trực tiếp (WebRTC, máy chủ chỉ chuyển tín hiệu qua SSE) --- */
+const ICE_SERVERS = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] }];
+if (process.env.TURN_URL)
+  ICE_SERVERS.push({ urls: process.env.TURN_URL, username: process.env.TURN_USER, credential: process.env.TURN_PASS });
+
+const lives = new Map(); // id -> phiên trực tiếp
+function liveView(l, me) {
+  const u = db.users[l.host];
+  return {
+    id: l.id, title: l.title, startedAt: l.startedAt, viewers: l.viewers.size, likes: l.likes,
+    host: { username: l.host, name: u ? u.name : l.host, avatar: u ? u.avatar : '' },
+    isMine: !!me && me.username === l.host,
+    followed: !!me && me.following.includes(l.host),
+  };
+}
+function sseOpen(res) {
+  res.writeHead(200, {
+    'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform',
+    Connection: 'keep-alive', 'X-Accel-Buffering': 'no',
+  });
+  res.write(':ok\n\n');
+}
+const sseSend = (res, ev, data) => res && res.write(`event: ${ev}\ndata: ${JSON.stringify(data)}\n\n`);
+function liveBroadcast(l, ev, data) {
+  sseSend(l.hostRes, ev, data);
+  l.viewers.forEach((v) => sseSend(v.res, ev, data));
+}
+function endLive(l, reason) {
+  if (!lives.has(l.id)) return;
+  lives.delete(l.id);
+  clearTimeout(l.graceTimer);
+  liveBroadcast(l, 'end', { reason });
+  if (l.hostRes) l.hostRes.end();
+  l.viewers.forEach((v) => v.res.end());
+}
+setInterval(() => lives.forEach((l) => liveBroadcast(l, 'ping', {})), 20000);
+const findLive = (id) => lives.get(String(id));
+
+app.get('/api/config', (_req, res) => res.json({ iceServers: ICE_SERVERS, live: true }));
+
+app.get('/api/lives', (req, res) => {
+  res.json({ lives: [...lives.values()].filter((l) => l.hostRes).map((l) => liveView(l, req.me)) });
+});
+
+app.get('/api/live/:id', (req, res) => {
+  const l = findLive(req.params.id);
+  if (!l) return res.status(404).json({ error: 'Phiên trực tiếp đã kết thúc' });
+  res.json(liveView(l, req.me));
+});
+
+app.post('/api/live/start', requireAuth, (req, res) => {
+  lives.forEach((l) => { if (l.host === req.me.username) endLive(l, 'restart'); });
+  const l = {
+    id: crypto.randomBytes(6).toString('hex'),
+    host: req.me.username,
+    title: String(req.body.title || '').trim().slice(0, 80) || `${req.me.name} đang phát trực tiếp`,
+    startedAt: Date.now(),
+    key: crypto.randomBytes(16).toString('hex'),
+    viewers: new Map(), likes: 0, chat: [], hostRes: null, notified: false,
+  };
+  lives.set(l.id, l);
+  // Tự hủy nếu máy phát không kết nối trong 30 giây
+  l.graceTimer = setTimeout(() => { if (!l.hostRes) endLive(l, 'timeout'); }, 30000);
+  res.json({ live: liveView(l, req.me), key: l.key });
+});
+
+app.get('/api/live/:id/stream', (req, res) => {
+  const l = findLive(req.params.id);
+  if (!l) return res.status(404).json({ error: 'Phiên trực tiếp đã kết thúc' });
+  if (req.query.role === 'host') {
+    if (req.query.key !== l.key) return res.status(403).json({ error: 'Không có quyền' });
+    sseOpen(res);
+    if (l.hostRes) l.hostRes.end();
+    l.hostRes = res;
+    clearTimeout(l.graceTimer);
+    sseSend(res, 'hello', { live: liveView(l), chat: l.chat });
+    l.viewers.forEach((_v, cid) => sseSend(res, 'viewer-join', { cid }));
+    if (!l.notified) {
+      l.notified = true;
+      Object.values(db.users)
+        .filter((u) => u.following.includes(l.host))
+        .forEach((u) => notify(u.username, l.host, 'live', null, l.title));
+      saveDb();
+    }
+    req.on('close', () => {
+      if (l.hostRes !== res) return;
+      l.hostRes = null;
+      l.graceTimer = setTimeout(() => { if (!l.hostRes) endLive(l, 'host-left'); }, 15000);
+    });
+    return;
+  }
+  sseOpen(res);
+  const cid = 'v' + crypto.randomBytes(6).toString('hex');
+  l.viewers.set(cid, { res });
+  sseSend(res, 'hello', { cid, live: liveView(l), chat: l.chat });
+  sseSend(l.hostRes, 'viewer-join', { cid });
+  liveBroadcast(l, 'viewers', { viewers: l.viewers.size });
+  req.on('close', () => {
+    l.viewers.delete(cid);
+    sseSend(l.hostRes, 'viewer-leave', { cid });
+    liveBroadcast(l, 'viewers', { viewers: l.viewers.size });
+  });
+});
+
+app.post('/api/live/:id/signal', (req, res) => {
+  const l = findLive(req.params.id);
+  if (!l) return res.status(404).json({ error: 'Phiên trực tiếp đã kết thúc' });
+  const { to, from, key, data } = req.body || {};
+  if (to === 'host') {
+    if (!l.viewers.has(from)) return res.status(403).json({ error: 'Không hợp lệ' });
+    sseSend(l.hostRes, 'signal', { from, data });
+  } else {
+    if (key !== l.key) return res.status(403).json({ error: 'Không có quyền' });
+    const v = l.viewers.get(to);
+    if (v) sseSend(v.res, 'signal', { from: 'host', data });
+  }
+  res.json({ ok: true });
+});
+
+app.post('/api/live/:id/chat', requireAuth, (req, res) => {
+  const l = findLive(req.params.id);
+  if (!l) return res.status(404).json({ error: 'Phiên trực tiếp đã kết thúc' });
+  const text = String(req.body.text || '').trim().slice(0, 200);
+  if (!text) return res.status(400).json({ error: 'Tin nhắn trống' });
+  const msg = { id: nextId(), user: { username: req.me.username, name: req.me.name, avatar: req.me.avatar }, text, at: Date.now() };
+  l.chat.push(msg);
+  if (l.chat.length > 50) l.chat.shift();
+  liveBroadcast(l, 'chat', msg);
+  res.json({ ok: true });
+});
+
+app.post('/api/live/:id/like', (req, res) => {
+  const l = findLive(req.params.id);
+  if (!l) return res.status(404).json({ error: 'Phiên trực tiếp đã kết thúc' });
+  l.likes += Math.max(1, Math.min(20, parseInt(req.body.n, 10) || 1));
+  liveBroadcast(l, 'like', { likes: l.likes });
+  res.json({ likes: l.likes });
+});
+
+app.post('/api/live/:id/end', requireAuth, (req, res) => {
+  const l = findLive(req.params.id);
+  if (l && l.host === req.me.username) endLive(l, 'ended');
   res.json({ ok: true });
 });
 
