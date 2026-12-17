@@ -154,7 +154,7 @@
         <button class="act" data-act="comment" type="button">${I.icon('bubble')}<span class="count"></span></button>
         <button class="act" data-act="save" type="button">${I.icon('bookmark')}<span class="count"></span></button>
         <button class="act" data-act="share" type="button">${I.icon('share')}<span class="count"></span></button>
-        ${p.isMine ? `<button class="more-btn" data-act="more" type="button" aria-label="Tùy chọn">•••</button>` : ''}
+        <button class="more-btn" data-act="more" type="button" aria-label="Tùy chọn">•••</button>
         <button class="disc-btn" type="button" aria-label="Âm thanh">${I.disc()}<span class="note">♫</span></button>
       </div>
       <div class="info">
@@ -1255,6 +1255,25 @@
     ]);
   }
 
+  async function downloadMedia(p) {
+    const ext = p.type === 'video' ? 'mp4' : 'jpg';
+    const name = `honglinh-${p.author.username}-${p.id}.${ext}`;
+    try {
+      const blob = await (await fetch(p.media)).blob();
+      const file = new File([blob], name, { type: blob.type || (p.type === 'video' ? 'video/mp4' : 'image/jpeg') });
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        try { await navigator.share({ files: [file] }); return; } catch (e) { if (e.name === 'AbortError') return; }
+      }
+      const url = URL.createObjectURL(blob);
+      const a = Object.assign(document.createElement('a'), { href: url, download: name });
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 30000);
+      toast('Đang tải về máy...');
+    } catch {
+      window.open(p.media, '_blank');
+    }
+  }
+
   function postMenu(p) {
     const link = `${location.href.split('#')[0]}#/p/${p.id}`;
     const items = [
@@ -1263,6 +1282,9 @@
         run: () => navigator.clipboard.writeText(link).then(() => toast('Đã sao chép liên kết'), () => toast(link)),
       },
     ];
+    if (p.media && p.type !== 'text' && p.type !== 'live') {
+      items.unshift({ label: p.type === 'video' ? '⬇️ Tải video về máy' : '⬇️ Tải ảnh về máy', run: () => downloadMedia(p) });
+    }
     if (p.isMine) items.push({ label: '🗑️ Xóa bài đăng', danger: true, run: () => deletePost(p) });
     actionSheet(p.isMine ? 'Bài đăng của bạn' : '', items);
   }
